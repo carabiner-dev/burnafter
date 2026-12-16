@@ -128,6 +128,25 @@ func TestServer_MoreThanTheKeyringTakes(t *testing.T) {
 	}
 }
 
+// The absolute expiration is a date, as in the other modes.
+func TestServer_AbsoluteExpiration(t *testing.T) {
+	ctx := t.Context()
+	c, _ := newServerClient(t, nil)
+	for name, date := range map[string]time.Time{
+		"past": time.Now().Add(-time.Minute), "future": time.Now().Add(time.Minute),
+	} {
+		if err := c.Store(ctx, name, "v", options.WithTTL(60), options.WithAbsoluteExpiration(date.Unix())); err != nil {
+			t.Fatalf("Store: %v", err)
+		}
+	}
+	if _, err := c.Get(ctx, "past"); err == nil || !strings.Contains(err.Error(), "deadline") {
+		t.Errorf("Get of a secret past its date: %v", err)
+	}
+	if got, err := c.Get(ctx, "future"); err != nil || got != "v" {
+		t.Errorf("Get = (%q, %v), want v", got, err)
+	}
+}
+
 func TestServer_Concurrent(t *testing.T) {
 	ctx := t.Context()
 	c, _ := newServerClient(t, nil)

@@ -54,12 +54,12 @@ func (c *Client) Store(ctx context.Context, name, secret string, funcs ...option
 
 	// Server mode
 	if _, err := c.call(ctx, 5*time.Second, &ipc.Request{
-		Op:                        ipc.OpStore,
-		Name:                      name,
-		Nonce:                     c.options.Nonce,
-		Secret:                    secret,
-		TTLSeconds:                opts.TtlSeconds,
-		AbsoluteExpirationSeconds: opts.AbsoluteExpirationSeconds,
+		Op:         ipc.OpStore,
+		Name:       name,
+		Nonce:      c.options.Nonce,
+		Secret:     secret,
+		TTLSeconds: opts.TtlSeconds,
+		ExpiresAt:  opts.AbsoluteExpirationSeconds,
 	}); err != nil {
 		return fmt.Errorf("failed to store secret: %w", err)
 	}

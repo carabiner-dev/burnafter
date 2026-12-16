@@ -20,7 +20,7 @@ func TestRequest_RoundTrip(t *testing.T) {
 	for _, want := range []Request{
 		{Op: OpPing},
 		{Op: OpGet, Name: "a name", Nonce: "nonce"},
-		{Op: OpStore, Name: "ñame", Nonce: "n", Secret: "a\x00b", TTLSeconds: 60, AbsoluteExpirationSeconds: -1},
+		{Op: OpStore, Name: "ñame", Nonce: "n", Secret: "a\x00b", TTLSeconds: 60, ExpiresAt: -1},
 	} {
 		var b bytes.Buffer
 		if err := writeMessage(&b, want.marshal()); err != nil {

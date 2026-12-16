@@ -60,9 +60,9 @@ type Request struct {
 	// TTLSeconds is how long the secret is kept without being read. Zero is
 	// the server's default.
 	TTLSeconds int64
-	// AbsoluteExpirationSeconds is how long the secret is kept, read or not.
-	// Zero is no limit.
-	AbsoluteExpirationSeconds int64
+	// ExpiresAt is when the secret expires, read or not, in unix seconds. Zero
+	// is never.
+	ExpiresAt int64
 }
 
 // Response is what the server answers: the secret asked for, if any, or the
@@ -156,12 +156,12 @@ func ReadRequest(r io.Reader, limit int64) (*Request, error) {
 	}
 	d := decoder{rest: body}
 	req := &Request{
-		Op:                        Op(d.byte()),
-		Name:                      d.string(),
-		Nonce:                     d.string(),
-		Secret:                    d.string(),
-		TTLSeconds:                d.int64(),
-		AbsoluteExpirationSeconds: d.int64(),
+		Op:         Op(d.byte()),
+		Name:       d.string(),
+		Nonce:      d.string(),
+		Secret:     d.string(),
+		TTLSeconds: d.int64(),
+		ExpiresAt:  d.int64(),
 	}
 	return req, d.finish()
 }
@@ -172,7 +172,7 @@ func (r *Request) marshal() []byte {
 	b = appendString(b, r.Nonce)
 	b = appendString(b, r.Secret)
 	b = appendInt64(b, r.TTLSeconds)
-	return appendInt64(b, r.AbsoluteExpirationSeconds)
+	return appendInt64(b, r.ExpiresAt)
 }
 
 // WriteResponse writes a response.

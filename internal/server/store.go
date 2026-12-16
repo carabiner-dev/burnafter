@@ -69,8 +69,8 @@ func (s *Server) store(ctx context.Context, clientHash string, req *ipc.Request)
 
 	// Calculate optional absolute expiration
 	var absoluteExpiresAt *time.Time
-	if req.AbsoluteExpirationSeconds > 0 {
-		t := time.Now().Add(time.Duration(req.AbsoluteExpirationSeconds) * time.Second)
+	if req.ExpiresAt > 0 {
+		t := time.Unix(req.ExpiresAt, 0)
 		absoluteExpiresAt = &t
 	}
 

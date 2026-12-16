@@ -10,6 +10,7 @@ import (
 	"log"
 	"os"
 	"strconv"
+	"time"
 
 	"github.com/carabiner-dev/burnafter"
 	"github.com/carabiner-dev/burnafter/embedded"
@@ -125,6 +126,13 @@ func runStore(ctx context.Context, opts *options.Client, args []string) error {
 		absoluteExpiration, err = strconv.ParseInt(args[3], 10, 64)
 		if err != nil {
 			return fmt.Errorf("invalid absolute expiration: %w", err)
+		}
+		if absoluteExpiration < 0 {
+			return fmt.Errorf("invalid absolute expiration: %d is in the past", absoluteExpiration)
+		}
+		// Here it is given from now, and the library takes a date.
+		if absoluteExpiration > 0 {
+			absoluteExpiration += time.Now().Unix()
 		}
 	}
 

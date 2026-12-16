@@ -61,8 +61,12 @@ var DefaultServer = &Server{
 	Common: defaultCommon,
 }
 
+// Store options of a secret
 type Store struct {
-	TtlSeconds                int64
+	// TtlSeconds is how long the secret is kept, in seconds
+	TtlSeconds int64
+	// AbsoluteExpirationSeconds is the date the secret expires, in seconds
+	// since the unix epoch. Zero is none.
 	AbsoluteExpirationSeconds int64
 }
 
@@ -75,6 +79,8 @@ func WithTTL(secs int64) StoreOptsFn {
 	}
 }
 
+// WithAbsoluteExpiration sets the date when the secret expires, in seconds
+// since the unix epoch: time.Now().Add(8 * time.Hour).Unix(), not 8 hours.
 func WithAbsoluteExpiration(secs int64) StoreOptsFn {
 	return func(s *Store) error {
 		s.AbsoluteExpirationSeconds = secs
