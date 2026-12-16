@@ -175,7 +175,8 @@ is identical across all of them:
   system keyring (Linux kernel keyring) or macOS Keychain. Shared across processes
   on the same host. **Opt-in** (see below).
 - **Encrypted file fallback** (`options.NoServer`) — secrets are AES-256-GCM
-  encrypted to per-key files under the OS temp dir. Per-process, no daemon.
+  encrypted to per-key files in a private directory: in the user's runtime
+  directory, which is in memory, or else in the OS temp dir. No daemon.
 - **In-memory** (`options.InMemory`) — secrets are AES-256-GCM encrypted and held
   only in process memory: no daemon, no files, gone on restart. Ideal for a
   long-lived daemon that just needs an ephemeral secure cache. It prefers the

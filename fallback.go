@@ -6,14 +6,15 @@ package burnafter
 import (
 	"crypto/aes"
 	"crypto/cipher"
-	"crypto/rand"
 	"crypto/sha256"
 	"encoding/binary"
 	"fmt"
-	"io"
 	"math"
 	"os"
 	"path/filepath"
+	"slices"
+	"strings"
+	"syscall"
 	"time"
 
 	"golang.org/x/crypto/pbkdf2"
@@ -22,7 +23,9 @@ import (
 )
 
 const (
-	fallbackFileVersion = 1
+	fallbackFileVersion = 2
+	fallbackFilePrefix  = "burnafter-"
+	fallbackHeaderSize  = 1 + gcmNonceSize + 8
 	pbkdf2Iterations    = 100000
 	aesKeySize          = 32 // AES-256
 	gcmNonceSize        = 12
@@ -30,11 +33,43 @@ const (
 
 // fallbackSecretFile represents the structure of an encrypted secret file
 // Format: [version:1][nonce:12][expiry:8][ciphertext+tag:variable]
+//
+// All that goes before the ciphertext is authenticated with it.
 type fallbackSecretFile struct {
-	version    byte
+	header     []byte // All that goes before the ciphertext
 	nonce      []byte // GCM nonce
 	expiry     int64  // Unix timestamp when secret expires
 	ciphertext []byte // Encrypted secret + GCM tag
+}
+
+// newFallbackHeader returns the header of a file with a new nonce.
+func newFallbackHeader(expiry int64) ([]byte, error) {
+	if expiry < 0 {
+		return nil, fmt.Errorf("invalid expiry time: %d", expiry)
+	}
+	header := append([]byte{fallbackFileVersion}, randomBytes(gcmNonceSize)...)
+	return binary.BigEndian.AppendUint64(header, uint64(expiry)), nil
+}
+
+// parseFallbackFile reads the structure of a file, which is not to be trusted
+// until it is decrypted.
+func parseFallbackFile(data []byte) (*fallbackSecretFile, error) {
+	if len(data) < fallbackHeaderSize {
+		return nil, fmt.Errorf("invalid file format: too small")
+	}
+	if data[0] != fallbackFileVersion {
+		return nil, fmt.Errorf("unsupported file version: %d", data[0])
+	}
+	expiry := binary.BigEndian.Uint64(data[1+gcmNonceSize:])
+	if expiry > math.MaxInt64 {
+		return nil, fmt.Errorf("invalid expiry time in file")
+	}
+	return &fallbackSecretFile{
+		header:     data[:fallbackHeaderSize],
+		nonce:      data[1 : 1+gcmNonceSize],
+		expiry:     int64(expiry),
+		ciphertext: data[fallbackHeaderSize:],
+	}, nil
 }
 
 // deriveKey generates an encryption key from client nonce, binary hash, and secret name
@@ -58,6 +93,51 @@ func (c *Client) deriveKey(secretName string) ([]byte, error) {
 	return key, nil
 }
 
+// fallbackDir returns the directory of the secret files, making it if needed:
+// one that only the user can get into, so that nobody else puts files there or
+// sees which there are.
+//
+// It is in the user's runtime directory if there is one. That is in memory,
+// and the system removes it when the user logs out. Otherwise it is in the
+// temporary directory, where it stays.
+func fallbackDir() (string, error) {
+	dir := filepath.Join(os.TempDir(), fmt.Sprintf("burnafter-%d", os.Geteuid()))
+	// Not the one of another user, which is what sudo may leave in there.
+	if runtimeDir := os.Getenv("XDG_RUNTIME_DIR"); filepath.IsAbs(runtimeDir) && checkPrivate(runtimeDir) == nil {
+		dir = filepath.Join(runtimeDir, "burnafter")
+	}
+	if err := os.Mkdir(dir, 0o700); err != nil && !os.IsExist(err) { //nolint:gosec // it is the user's environment
+		return "", fmt.Errorf("creating the directory of the secrets: %w", err)
+	}
+	if err := checkPrivate(dir); err != nil {
+		return "", fmt.Errorf("not using the directory of the secrets: %w", err)
+	}
+	return dir, nil
+}
+
+// checkPrivate fails unless the path is a directory, not a link to one, that
+// belongs to the user and nobody else can use.
+func checkPrivate(path string) error {
+	info, err := os.Lstat(path) //nolint:gosec // it only looks
+	if err != nil {
+		return err
+	}
+	if !info.IsDir() {
+		return fmt.Errorf("%s is not a directory", path)
+	}
+	stat, ok := info.Sys().(*syscall.Stat_t)
+	if !ok {
+		return fmt.Errorf("cannot tell who owns %s", path)
+	}
+	if int64(stat.Uid) != int64(os.Geteuid()) {
+		return fmt.Errorf("%s belongs to another user (uid %d)", path, stat.Uid)
+	}
+	if perm := info.Mode().Perm(); perm&0o077 != 0 {
+		return fmt.Errorf("%s is open to other users (mode %04o)", path, perm)
+	}
+	return nil
+}
+
 // getFallbackFilePath generates a deterministic file path for a secret
 func (c *Client) getFallbackFilePath(secretName string) (string, error) {
 	// Get binary hash
@@ -66,17 +146,18 @@ func (c *Client) getFallbackFilePath(secretName string) (string, error) {
 		return "", fmt.Errorf("failed to get binary hash: %w", err)
 	}
 
+	dir, err := fallbackDir()
+	if err != nil {
+		return "", err
+	}
+
 	// Hash the secret name for the filename
 	secretHash := sha256.Sum256([]byte(secretName))
 
 	// Create filename: burnafter-{binary_hash[:16]}-{secret_hash[:16]}
-	filename := fmt.Sprintf("burnafter-%s-%x", binaryHash[:16], secretHash[:16])
+	filename := fmt.Sprintf("%s%s-%x", fallbackFilePrefix, binaryHash[:16], secretHash[:16])
 
-	// Use system temp directory
-	tmpDir := os.TempDir()
-	filePath := filepath.Join(tmpDir, filename)
-
-	return filePath, nil
+	return filepath.Join(dir, filename), nil
 }
 
 // newGCM builds an AES-256-GCM AEAD from a derived key.
@@ -92,73 +173,33 @@ func newGCM(key []byte) (cipher.AEAD, error) {
 	return gcm, nil
 }
 
-// seal encrypts secret for secretName, returning a fresh GCM nonce and the
-// ciphertext (with authentication tag).
-func (c *Client) seal(secretName string, secret []byte) (nonce, ciphertext []byte, err error) {
-	key, err := c.deriveKey(secretName)
-	if err != nil {
-		return nil, nil, err
-	}
-	gcm, err := newGCM(key)
-	if err != nil {
-		return nil, nil, err
-	}
-	nonce = make([]byte, gcmNonceSize)
-	if _, err := io.ReadFull(rand.Reader, nonce); err != nil {
-		return nil, nil, fmt.Errorf("failed to generate nonce: %w", err)
-	}
-	return nonce, gcm.Seal(nil, nonce, secret, nil), nil
-}
-
-// open decrypts ciphertext for secretName using nonce.
-func (c *Client) open(secretName string, nonce, ciphertext []byte) ([]byte, error) {
+// secretGCM returns the cipher for the files of a secret.
+func (c *Client) secretGCM(secretName string) (cipher.AEAD, error) {
 	key, err := c.deriveKey(secretName)
 	if err != nil {
 		return nil, err
 	}
-	gcm, err := newGCM(key)
-	if err != nil {
-		return nil, err
-	}
-	plaintext, err := gcm.Open(nil, nonce, ciphertext, nil)
-	if err != nil {
-		return nil, fmt.Errorf("failed to decrypt: %w", err)
-	}
-	return plaintext, nil
+	return newGCM(key)
 }
 
 // encryptSecret encrypts a secret and writes it to a file
 func (c *Client) encryptSecret(secretName string, secret []byte, expiryTime time.Time) error {
-	// Encrypt the secret
-	nonce, ciphertext, err := c.seal(secretName, secret)
-	if err != nil {
-		return err
-	}
-
 	// Get file path
 	filePath, err := c.getFallbackFilePath(secretName)
 	if err != nil {
 		return err
 	}
 
-	// Create file structure
-	file := fallbackSecretFile{
-		version:    fallbackFileVersion,
-		nonce:      nonce,
-		expiry:     expiryTime.Unix(),
-		ciphertext: ciphertext,
+	// Encrypt the secret, after the header it is bound to
+	header, err := newFallbackHeader(expiryTime.Unix())
+	if err != nil {
+		return err
 	}
-
-	// Serialize to bytes
-	buf := make([]byte, 1+gcmNonceSize+8+len(ciphertext))
-	buf[0] = file.version
-	copy(buf[1:], file.nonce)
-	// Ensure expiry is non-negative before conversion
-	if file.expiry < 0 {
-		return fmt.Errorf("invalid expiry time: %d", file.expiry)
+	gcm, err := c.secretGCM(secretName)
+	if err != nil {
+		return err
 	}
-	binary.BigEndian.PutUint64(buf[1+gcmNonceSize:], uint64(file.expiry))
-	copy(buf[1+gcmNonceSize+8:], file.ciphertext)
+	buf := gcm.Seal(slices.Clone(header), header[1:1+gcmNonceSize], secret, header)
 
 	// Write to temp file then rename (atomic)
 	tmpFile, err := os.CreateTemp(filepath.Dir(filePath), ".burnafter-tmp-*")
@@ -210,33 +251,28 @@ func (c *Client) decryptSecret(secretName string) ([]byte, error) {
 		return nil, fmt.Errorf("failed to read file: %w", err)
 	}
 
-	// Parse file structure
-	if len(data) < 1+gcmNonceSize+8 {
-		return nil, fmt.Errorf("invalid file format: too small")
+	file, err := parseFallbackFile(data)
+	if err != nil {
+		return nil, err
 	}
-
-	version := data[0]
-	if version != fallbackFileVersion {
-		return nil, fmt.Errorf("unsupported file version: %d", version)
-	}
-
-	nonce := data[1 : 1+gcmNonceSize]
-	expiryUint := binary.BigEndian.Uint64(data[1+gcmNonceSize : 1+gcmNonceSize+8])
-	if expiryUint > math.MaxInt64 {
-		return nil, fmt.Errorf("invalid expiry time in file")
-	}
-	expiry := int64(expiryUint)
-	ciphertext := data[1+gcmNonceSize+8:]
 
 	// Check if expired
-	if time.Now().Unix() > expiry {
+	if time.Now().Unix() > file.expiry {
 		// Delete expired file
 		os.Remove(filePath) //nolint:errcheck,gosec
 		return nil, fmt.Errorf("secret expired")
 	}
 
 	// Decrypt
-	return c.open(secretName, nonce, ciphertext)
+	gcm, err := c.secretGCM(secretName)
+	if err != nil {
+		return nil, err
+	}
+	plaintext, err := gcm.Open(nil, file.nonce, file.ciphertext, file.header)
+	if err != nil {
+		return nil, fmt.Errorf("failed to decrypt: %w", err)
+	}
+	return plaintext, nil
 }
 
 // deleteFallbackSecret removes a secret file
@@ -256,52 +292,35 @@ func (c *Client) deleteFallbackSecret(secretName string) error {
 	return nil
 }
 
-// cleanupExpiredFallbackFiles removes expired secret files
+// cleanupExpiredFallbackFiles removes expired secret files, whichever program
+// of the user stored them: a program that was updated does not find the ones of
+// its previous version.
 func (c *Client) cleanupExpiredFallbackFiles() error {
-	// Get binary hash for filtering our files
-	binaryHash, err := common.GetCurrentBinaryHash()
+	dir, err := fallbackDir()
 	if err != nil {
 		return err
 	}
-
-	prefix := fmt.Sprintf("burnafter-%s-", binaryHash[:16])
-	tmpDir := os.TempDir()
-
-	// List files in temp directory
-	entries, err := os.ReadDir(tmpDir)
+	entries, err := os.ReadDir(dir)
 	if err != nil {
-		return fmt.Errorf("failed to read temp directory: %w", err)
+		return fmt.Errorf("failed to read the directory of the secrets: %w", err)
 	}
 
 	now := time.Now().Unix()
-
 	for _, entry := range entries {
-		// Skip if not our file
-		if entry.IsDir() || len(entry.Name()) < len(prefix) || entry.Name()[:len(prefix)] != prefix {
+		// Skip if not a file of ours
+		if !entry.Type().IsRegular() || !strings.HasPrefix(entry.Name(), fallbackFilePrefix) {
 			continue
 		}
-
-		filePath := filepath.Join(tmpDir, entry.Name())
-
-		// Read and check expiry
+		filePath := filepath.Join(dir, entry.Name())
 		data, err := os.ReadFile(filePath)
 		if err != nil {
 			continue // Skip files we can't read
 		}
-
-		// Parse expiry time
-		if len(data) < 1+gcmNonceSize+8 {
-			continue
+		file, err := parseFallbackFile(data)
+		if err != nil {
+			continue // Skip files of another version
 		}
-
-		expiryUint := binary.BigEndian.Uint64(data[1+gcmNonceSize : 1+gcmNonceSize+8])
-		if expiryUint > math.MaxInt64 {
-			continue // Skip invalid files
-		}
-		expiry := int64(expiryUint)
-
-		// Delete if expired
-		if now > expiry {
+		if now > file.expiry {
 			os.Remove(filePath) //nolint:errcheck,gosec
 		}
 	}

@@ -56,7 +56,7 @@ falls back to encrypted file storage.
                │ Direct file I/O
                ↓
         ┌─────────────┐
-        │  /tmp/...   │
+        │ Private dir │
         │ Encrypted   │
         │   Files     │
         │ (One per    │
@@ -66,11 +66,13 @@ falls back to encrypted file storage.
 
 #### Characteristics
 
-- Secrets encrypted with AES-256-GCM and stored as files in `/tmp`
+- Secrets encrypted with AES-256-GCM and stored as files in a
+  directory only the user can get into
 - Automatic when server startup fails or `NoServer` option is set
-- TTL enforcement via embedded expiry timestamps
+- TTL enforcement via embedded expiry timestamps, which are authenticated
 - Deterministic file paths allow secret retrieval across invocations
-- Weaker security than server mode (secrets persist on disk)
+- Weaker security than server mode: the key is worked out from the program and
+  its nonce, which the other programs of the user can read
 
 #### Fallback Triggers
 
@@ -84,7 +86,7 @@ falls back to encrypted file storage.
 
 #### Binary Isolation
 
-- Socket path derived from binary SHA256 hash: `/tmp/burnafter-{hash[:16]}.sock`
+- Socket path derived from binary SHA256 hash: `/tmp/burnafter-{uid}-{hash[:16]}.sock`
 - Different binary versions cannot access each other's secrets
 - Recompiling with different nonce creates isolated secret store
 
@@ -131,7 +133,8 @@ Key = AES256(
 - Algorithm: AES-256-GCM (authenticated encryption)
 - Key derivation: PBKDF2-SHA256 with 100,000 iterations
 - Random nonce per secret (12 bytes)
-- Authentication tag prevents tampering
+- Authentication tag prevents tampering, with the expiry and the rest of the
+  header too
 
 #### Key Derivation
 
@@ -150,12 +153,19 @@ Key = PBKDF2-SHA256(
 │         │         │         └─ Encrypted secret + GCM tag
 │         │         └─────────── Unix timestamp (absolute expiry)
 │         └───────────────────── AES-GCM nonce (random)
-└─────────────────────────────── File format version (1)
+└─────────────────────────────── File format version (2)
 ```
 
 #### File Paths
 
-- Location: `/tmp/burnafter-{binary_hash[:16]}-{secret_hash[:16]}`
+- Name: `burnafter-{binary_hash[:16]}-{secret_hash[:16]}`
+- Directory: `$XDG_RUNTIME_DIR/burnafter` if the system gives the user a runtime
+  directory, as Linux desktops do. It is in memory and removed on logout
+- Otherwise: `burnafter-{uid}` in the temporary directory, which may be on disk
+- Burnafter makes the directory with mode 0700. It refuses to use one that
+  belongs to another user, that others can get into or that is a link
+- A program does not find the secrets it stored while the other directory was
+  in use, for example from a cron job, which may have no runtime directory
 - Deterministic: Same binary + secret name = same file path
 - Permissions: 0600 (owner read/write only)
 - No file extension (opaque)
@@ -165,7 +175,8 @@ Key = PBKDF2-SHA256(
 - Expiry timestamp embedded in encrypted file
 - Checked on every `Get()` operation
 - Expired files automatically deleted
-- Background cleanup runs on each Store/Get/Delete
+- Cleanup runs on each Store/Get/Delete and removes the expired files of all the
+  programs of the user
 
 ### In-Memory Mode Security
 
@@ -202,7 +213,7 @@ no server, no files.
 
 | Feature | Server Mode | Fallback Mode |
 | --- | --- | --- |
-| **Secret Storage** | Linux: Kernel keyring<br>Others: Memory only | Encrypted files in `/tmp` |
+| **Secret Storage** | Linux: Kernel keyring<br>Others: Memory only | Encrypted files in a private directory |
 | **Persistence** | Lost on restart | Persists until TTL/OS cleanup |
 | **Authentication** | Unix peer credentials | Binary hash + nonce |
 | **Encryption** | AES-256-GCM | AES-256-GCM |
@@ -263,7 +274,7 @@ no server, no files.
 1. **Disk Persistence**: Secrets persist as encrypted files
    - OS temp directory cleanup is eventual, not immediate
    - Files deleted automatically when TTL expires
-   - Manual cleanup: `rm /tmp/burnafter-{hash}-*`
+   - Manual cleanup: remove the directory of the files
 
 2. **File System Security**:
    - Relies on OS file permissions (0600)
@@ -314,7 +325,8 @@ no server, no files.
    - Verify fallback mode isn't being used unintentionally
 
 5. **Secure Temp Directory**:
-   - Use encrypted tmpfs for `/tmp` if possible
+   - Have a user runtime directory (`XDG_RUNTIME_DIR`), which is in memory, or
+     use tmpfs for `/tmp`
    - Consider setting `TMPDIR` to encrypted volume
    - Regularly clean old fallback files
 

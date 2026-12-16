@@ -504,11 +504,10 @@ func TestFallbackFilePathFormat(t *testing.T) {
 		t.Fatalf("getFallbackFilePath failed: %v", err)
 	}
 
-	// Verify path is in tmp directory. os.TempDir may include a trailing
-	// separator (e.g. $TMPDIR on macOS), so normalize before comparing.
-	tmpDir := filepath.Clean(os.TempDir())
-	if filepath.Dir(filePath) != tmpDir {
-		t.Errorf("Expected path in %s, got %s", tmpDir, filePath)
+	// Verify path is in the user's runtime directory
+	dir := filepath.Join(os.Getenv("XDG_RUNTIME_DIR"), "burnafter")
+	if filepath.Dir(filePath) != dir {
+		t.Errorf("Expected path in %s, got %s", dir, filePath)
 	}
 
 	// Verify filename has correct format (burnafter-{hash}-{hash})

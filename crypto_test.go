@@ -310,8 +310,8 @@ func TestEncryptedFileFormat(t *testing.T) {
 
 	// Check version
 	version := data[0]
-	if version != 1 {
-		t.Errorf("Expected version 1, got %d", version)
+	if version != 2 {
+		t.Errorf("Expected version 2, got %d", version)
 	}
 }
 
