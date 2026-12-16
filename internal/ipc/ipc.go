@@ -45,12 +45,13 @@ const (
 	OpPing Op = iota + 1
 	OpStore
 	OpGet
+	OpDelete
 )
 
 // Request is what a client sends to the server.
 type Request struct {
 	Op Op
-	// Name of the secret to store or get.
+	// Name of the secret to store, get or delete.
 	Name string
 	// Nonce of the client, one of the inputs of the secret's key.
 	Nonce string

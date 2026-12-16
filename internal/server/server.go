@@ -234,7 +234,7 @@ func (s *Server) handle(ctx context.Context, pid int32, req *ipc.Request) (strin
 	switch req.Op {
 	case ipc.OpPing:
 		return "", nil
-	case ipc.OpStore, ipc.OpGet:
+	case ipc.OpStore, ipc.OpGet, ipc.OpDelete:
 	default:
 		return "", fmt.Errorf("unknown request %d", req.Op)
 	}
@@ -244,10 +244,14 @@ func (s *Server) handle(ctx context.Context, pid int32, req *ipc.Request) (strin
 	if err != nil {
 		return "", fmt.Errorf("failed to verify client binary: %w", err)
 	}
-	if req.Op == ipc.OpStore {
+	switch req.Op { //nolint:exhaustive // the others do not get here
+	case ipc.OpStore:
 		return "", s.store(ctx, clientHash, req)
+	case ipc.OpDelete:
+		return "", s.remove(ctx, clientHash, req)
+	default:
+		return s.get(ctx, clientHash, req)
 	}
-	return s.get(ctx, clientHash, req)
 }
 
 // updateActivity updates the last activity timestamp of the server.

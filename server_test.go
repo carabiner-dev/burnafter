@@ -92,6 +92,38 @@ func TestServer_StoreGetPing(t *testing.T) {
 	}
 }
 
+func TestServer_Delete(t *testing.T) {
+	ctx := t.Context()
+	c, _ := newServerClient(t, func(o *options.Common) { o.MaxSecrets = 2 })
+	for _, name := range []string{"k", "other"} {
+		if err := c.Store(ctx, name, "v", options.WithTTL(60)); err != nil {
+			t.Fatalf("Store: %v", err)
+		}
+	}
+	if err := c.Delete(ctx, "k"); err != nil {
+		t.Fatalf("Delete: %v", err)
+	}
+	for what, err := range map[string]error{
+		"Get":    func() error { _, err := c.Get(ctx, "k"); return err }(),
+		"Delete": c.Delete(ctx, "k"),
+	} {
+		if err == nil || !strings.Contains(err.Error(), "secret not found") {
+			t.Errorf("%s of a deleted secret: %v", what, err)
+		}
+	}
+	if got, err := c.Get(ctx, "other"); err != nil || got != "v" {
+		t.Errorf("the other secret: (%q, %v)", got, err)
+	}
+
+	// There is room for another, and the name can be used again.
+	if err := c.Store(ctx, "k", "new", options.WithTTL(60)); err != nil {
+		t.Errorf("Store after Delete: %v", err)
+	}
+	if got, err := c.Get(ctx, "k"); err != nil || got != "new" {
+		t.Errorf("Get = (%q, %v), want new", got, err)
+	}
+}
+
 func TestServer_Limits(t *testing.T) {
 	ctx := t.Context()
 	c, _ := newServerClient(t, func(o *options.Common) { o.MaxSecrets, o.MaxSecretSize = 1, 10 })

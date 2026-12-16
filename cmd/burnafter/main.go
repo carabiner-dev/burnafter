@@ -22,6 +22,7 @@ const usage = `burnafter - Ephemeral secret storage with binary verification
 Usage:
   burnafter store <name> <secret> [ttl_seconds] [absolute_expiration_secs]  Store a secret
   burnafter get <name>                                                      Retrieve a secret
+  burnafter delete <name>                                                   Remove a secret before it expires
   burnafter ping                                                            Check if server is running
   
 Options:
@@ -48,6 +49,9 @@ Examples:
 
   # Retrieve a secret (resets inactivity timer)
   burnafter get api-key
+
+  # Remove a secret before it expires
+  burnafter delete api-key
 
   # Check server status
   burnafter ping
@@ -90,6 +94,8 @@ func main() {
 		err = runStore(context.Background(), clientOpts, args[1:])
 	case "get":
 		err = runGet(context.Background(), clientOpts, args[1:])
+	case "delete":
+		err = runDelete(context.Background(), clientOpts, args[1:])
 	case "ping":
 		err = runPing(context.Background(), clientOpts)
 	default:
@@ -178,6 +184,27 @@ func runGet(ctx context.Context, opts *options.Client, args []string) error {
 
 	// Output only the secret value (for easy piping)
 	fmt.Println(secret)
+	return nil
+}
+
+func runDelete(ctx context.Context, opts *options.Client, args []string) error {
+	if len(args) < 1 {
+		return fmt.Errorf("usage: burnafter delete <name>")
+	}
+
+	name := args[0]
+
+	c := burnafter.NewClient(opts, burnafter.WithServerLauncher(embedded.Launch))
+	if err := c.Connect(ctx); err != nil {
+		return fmt.Errorf("failed to connect: %w", err)
+	}
+	defer c.Close() //nolint:errcheck
+
+	if err := c.Delete(ctx, name); err != nil {
+		return fmt.Errorf("failed to delete secret: %w", err)
+	}
+
+	fmt.Printf("Secret %q deleted\n", name)
 	return nil
 }
 

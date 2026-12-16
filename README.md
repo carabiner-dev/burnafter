@@ -123,6 +123,9 @@ burnafter store api-key "my-secret-token" 7200
 # Retrieve a secret
 burnafter get api-key
 
+# Remove a secret before it expires
+burnafter delete api-key
+
 # Check if the server is running
 burnafter ping
 
@@ -171,8 +174,8 @@ mysql -u user -p"$DB_PASS" mydatabase
 
 #### Storage modes
 
-A client stores secrets in one of three backends. The API is the same across all
-of them, except that the server does not support `Delete` yet:
+A client stores secrets in one of three backends; the API (`Store`/`Get`/`Delete`)
+is the same across all of them:
 
 - **Server (default for `cmd/burnafter`)** — the embedded daemon, backed by the
   Linux kernel keyring or else by its own memory. Shared across the processes of
