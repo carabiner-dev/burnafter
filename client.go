@@ -8,6 +8,7 @@ import (
 	"errors"
 	"fmt"
 	"os"
+	"path/filepath"
 	"time"
 
 	"github.com/chainguard-dev/clog"
@@ -92,9 +93,15 @@ func NewClient(opts *options.Client, clientOpts ...Option) *Client {
 	return c
 }
 
-// generateSocketPath creates a socket path based on the user and the client
-// binary's SHA256 hash. A server takes no client of another user, so users
-// running the same binary need one each.
+// maxSocketPath is the longest path that a socket may have on all systems: 104
+// bytes on macOS and 108 on Linux, with a zero at the end.
+const maxSocketPath = 103
+
+// generateSocketPath creates a socket path based on the client binary's SHA256
+// hash, in the user's private directory.
+//
+// When that cannot be it goes to /tmp under a name of the user's own. Somebody
+// else may take it first there, and then the server is not used.
 func generateSocketPath() string {
 	hash, err := common.GetCurrentBinaryHash()
 	if err != nil {
@@ -104,6 +111,11 @@ func generateSocketPath() string {
 
 	// Use first 16 characters of hash for the socket name
 	// This provides uniqueness while keeping the filename reasonable
+	if dir, err := privateDir(); err == nil {
+		if path := filepath.Join(dir, hash[:16]+".sock"); len(path) <= maxSocketPath {
+			return path
+		}
+	}
 	return fmt.Sprintf("/tmp/burnafter-%d-%s.sock", os.Geteuid(), hash[:16])
 }
 

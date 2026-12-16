@@ -6,6 +6,7 @@ package burnafter
 import (
 	"context"
 	"fmt"
+	"os"
 	"path/filepath"
 	"strings"
 	"sync"
@@ -174,6 +175,27 @@ func TestServer_StopsWhenIdle(t *testing.T) {
 		time.Sleep(100 * time.Millisecond)
 	}
 	t.Error("the server is still running")
+}
+
+// A server does not delete what is at its socket's path unless it is a socket.
+func TestServer_KeepsWhatIsNotASocket(t *testing.T) {
+	ctx := t.Context()
+	dir := filepath.Join(t.TempDir(), "dir")
+	if err := os.MkdirAll(filepath.Join(dir, "precious"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	opts := &options.Server{Common: options.DefaultServer.Common}
+	opts.SocketPath = dir
+	srv, err := server.NewServer(ctx, opts)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := srv.Run(ctx); err == nil || !strings.Contains(err.Error(), "is not a socket") {
+		t.Errorf("Run: %v", err)
+	}
+	if _, err := os.Stat(filepath.Join(dir, "precious")); err != nil {
+		t.Error(err)
+	}
 }
 
 func TestServer_NotConnected(t *testing.T) {

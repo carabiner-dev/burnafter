@@ -86,7 +86,8 @@ falls back to encrypted file storage.
 
 #### Binary Isolation
 
-- Socket path derived from binary SHA256 hash: `/tmp/burnafter-{uid}-{hash[:16]}.sock`
+- Socket path derived from binary SHA256 hash: `{hash[:16]}.sock`, in
+  the user's private directory (see [Unix Socket Path Behavior](socket.md))
 - Different binary versions cannot access each other's secrets
 - Recompiling with different nonce creates isolated secret store
 

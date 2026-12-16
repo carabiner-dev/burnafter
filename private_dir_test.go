@@ -30,7 +30,7 @@ func TestMain(m *testing.M) {
 
 // The files go to the runtime directory if it is the user's alone, and to one
 // made for them in the temporary directory if not.
-func TestFallbackDir(t *testing.T) {
+func TestPrivateDir(t *testing.T) {
 	private, open := t.TempDir(), t.TempDir()
 	if err := os.Chmod(private, 0o700); err != nil { //nolint:gosec // it is a directory
 		t.Fatal(err)
@@ -55,7 +55,7 @@ func TestFallbackDir(t *testing.T) {
 		"unset":    {"", inTmp},
 	} {
 		t.Setenv("XDG_RUNTIME_DIR", tc.runtimeDir)
-		got, err := fallbackDir()
+		got, err := privateDir()
 		if err != nil || got != tc.want {
 			t.Errorf("%s: (%q, %v), want %q", name, got, err, tc.want)
 			continue
@@ -63,6 +63,38 @@ func TestFallbackDir(t *testing.T) {
 		if err := checkPrivate(got); err != nil {
 			t.Errorf("%s: %v", name, err)
 		}
+	}
+}
+
+// The server's socket goes to the same directory. Without one, or if the path
+// is too long for a socket, it has a name of the user's own.
+func TestGenerateSocketPath(t *testing.T) {
+	private, tmp := t.TempDir(), t.TempDir()
+	if err := os.Chmod(private, 0o700); err != nil { //nolint:gosec // it is a directory
+		t.Fatal(err)
+	}
+	t.Setenv("XDG_RUNTIME_DIR", private)
+	if got := generateSocketPath(); len(got) <= maxSocketPath && filepath.Dir(got) != filepath.Join(private, "burnafter") {
+		t.Errorf("got %s, want it in %s", got, private)
+	}
+
+	inTmp := fmt.Sprintf("/tmp/burnafter-%d-", os.Geteuid())
+	long := filepath.Join(private, strings.Repeat("x", maxSocketPath))
+	if err := os.Mkdir(long, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("XDG_RUNTIME_DIR", long)
+	if got := generateSocketPath(); !strings.HasPrefix(got, inTmp) {
+		t.Errorf("with a long path, got %s", got)
+	}
+
+	t.Setenv("XDG_RUNTIME_DIR", "")
+	t.Setenv("TMPDIR", tmp)
+	if err := os.WriteFile(filepath.Join(tmp, fmt.Sprintf("burnafter-%d", os.Geteuid())), nil, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if got := generateSocketPath(); !strings.HasPrefix(got, inTmp) {
+		t.Errorf("with no private directory, got %s", got)
 	}
 }
 
@@ -139,7 +171,7 @@ func TestFallback_TamperedFile(t *testing.T) {
 
 // Expired files are removed whichever program stored them, and no others.
 func TestFallback_CleansUpAfterOtherPrograms(t *testing.T) {
-	dir, err := fallbackDir()
+	dir, err := privateDir()
 	if err != nil {
 		t.Fatal(err)
 	}

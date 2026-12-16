@@ -13,6 +13,7 @@ import (
 	"fmt"
 	"log/slog"
 	"os"
+	"syscall"
 
 	"github.com/chainguard-dev/clog"
 
@@ -24,6 +25,9 @@ func main() {
 	// Before there is anything to protect. A server that cannot do it is still
 	// of use, so it goes on.
 	protectErr := server.DenyDebugging()
+
+	// What the server creates, its socket, is the user's alone from the start.
+	syscall.Umask(0o077)
 
 	// Start server with default options
 	serverOpts := options.DefaultServer

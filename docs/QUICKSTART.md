@@ -83,7 +83,6 @@ terraform apply -var "token=$(./burnafter get deploy-token)"
 
 # Verify server auto-start
 pkill -f "burnafter.*server"
-rm -f /tmp/burnafter.sock
 ./burnafter store auto-test "works!" 300
 ./burnafter get auto-test
 # Output: works!
@@ -137,7 +136,6 @@ Ensures that secrets are wiped out when the serve restarts.
 
 # Kill and restart server (secret becomes unrecoverable)
 pkill -f "burnafter.*server"
-rm -f /tmp/burnafter.sock
 
 # Try to retrieve (will fail - new server session ID)
 ./burnafter get temp-secret

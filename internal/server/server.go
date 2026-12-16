@@ -106,8 +106,7 @@ func NewServer(ctx context.Context, opts *options.Server) (*Server, error) {
 // has been idle for long, when no secrets remain or when the context ends. The
 // requests being served then are finished first.
 func (s *Server) Run(ctx context.Context) error {
-	// Remove existing socket file if it already exists
-	if err := os.RemoveAll(s.options.SocketPath); err != nil {
+	if err := removeSocket(s.options.SocketPath); err != nil {
 		return fmt.Errorf("failed to remove existing socket: %w", err)
 	}
 
@@ -126,7 +125,6 @@ func (s *Server) Run(ctx context.Context) error {
 	}
 
 	clog.FromContext(ctx).Debugf("Server listening on %s", s.options.SocketPath)
-	clog.FromContext(ctx).Debugf("Session ID: %s", s.sessionID)
 
 	defer context.AfterFunc(ctx, s.stop)()
 
@@ -144,6 +142,22 @@ func (s *Server) Run(ctx context.Context) error {
 	err = s.serve(ctx)
 	s.requests.Wait()
 	return err
+}
+
+// removeSocket removes the socket that a server left behind, if there is one,
+// and fails if what is there is something else.
+func removeSocket(path string) error {
+	info, err := os.Lstat(path)
+	if errors.Is(err, os.ErrNotExist) {
+		return nil
+	}
+	if err != nil {
+		return err
+	}
+	if info.Mode().Type() != os.ModeSocket {
+		return fmt.Errorf("%s is not a socket", path)
+	}
+	return os.Remove(path)
 }
 
 // stop has the server take no more requests.

@@ -4,8 +4,13 @@ By default, `burnafter` generates a unique socket path based on the user and the
 SHA256 hash of the client binary:
 
 ```text
-/tmp/burnafter-<uid>-<first-16-chars-of-hash>.sock
+$XDG_RUNTIME_DIR/burnafter/<first-16-chars-of-hash>.sock
 ```
+
+It is in a directory that only the user can get into: in the user's runtime
+directory or, without one, `burnafter-<uid>` in the temporary directory. If that
+cannot be used, or the path is too long for a socket, it is
+`/tmp/burnafter-<uid>-<first-16-chars-of-hash>.sock`.
 
 This means:
 
@@ -25,7 +30,7 @@ server at its socket uses the fallback storage, or fails to connect if
 Example:
 
 ```bash
-# Uses auto-generated socket (e.g., /tmp/burnafter-1000-f440959010e4ebf0.sock)
+# Uses auto-generated socket (e.g., /run/user/1000/burnafter/f440959010e4ebf0.sock)
 burnafter store api-key "secret"
 
 # Uses custom socket path
