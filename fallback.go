@@ -18,7 +18,7 @@ import (
 
 	"golang.org/x/crypto/pbkdf2"
 
-	pb "github.com/carabiner-dev/burnafter/internal/common"
+	"github.com/carabiner-dev/burnafter/internal/common"
 )
 
 const (
@@ -40,7 +40,7 @@ type fallbackSecretFile struct {
 // deriveKey generates an encryption key from client nonce, binary hash, and secret name
 func (c *Client) deriveKey(secretName string) ([]byte, error) {
 	// Get binary hash
-	binaryHash, err := pb.GetCurrentBinaryHash()
+	binaryHash, err := common.GetCurrentBinaryHash()
 	if err != nil {
 		return nil, fmt.Errorf("failed to get binary hash: %w", err)
 	}
@@ -61,7 +61,7 @@ func (c *Client) deriveKey(secretName string) ([]byte, error) {
 // getFallbackFilePath generates a deterministic file path for a secret
 func (c *Client) getFallbackFilePath(secretName string) (string, error) {
 	// Get binary hash
-	binaryHash, err := pb.GetCurrentBinaryHash()
+	binaryHash, err := common.GetCurrentBinaryHash()
 	if err != nil {
 		return "", fmt.Errorf("failed to get binary hash: %w", err)
 	}
@@ -259,7 +259,7 @@ func (c *Client) deleteFallbackSecret(secretName string) error {
 // cleanupExpiredFallbackFiles removes expired secret files
 func (c *Client) cleanupExpiredFallbackFiles() error {
 	// Get binary hash for filtering our files
-	binaryHash, err := pb.GetCurrentBinaryHash()
+	binaryHash, err := common.GetCurrentBinaryHash()
 	if err != nil {
 		return err
 	}

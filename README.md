@@ -53,7 +53,7 @@ graph TD
       Secrets["Secrets<br/>(Encrypted)"]
     end
 
-    Client -->|Unix Socket + gRPC| daemon
+    Client -->|Unix Socket| daemon
     daemon --> keyring
 
     style Client fill:#e1f5ff,stroke:#01579b,stroke-width:2px
@@ -311,19 +311,12 @@ When server mode is enabled (`WithServerLauncher(embedded.Launch)`):
 ### Requirements
 
 - Go (the version pinned in [`.go-version`](.go-version), currently 1.26.4)
-- protoc (for regenerating proto files)
 - Linux/MacOs (for `SO_PEERCRED` support)
 
 ### Build
 
 ```bash
 go build -o burnafter ./cmd/burnafter
-```
-
-### Generate Protobuf Code
-
-```bash
-./generate.sh
 ```
 
 ## Contributing

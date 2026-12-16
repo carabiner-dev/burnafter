@@ -1,6 +1,6 @@
 # Security and System Architecture
 <!-- markdownlint-disable MD033 MD024 -->
-The ephemeral storage of burnafter is handled by either a gRPC server launched
+The ephemeral storage of burnafter is handled by either a server launched
 by the client library (server mode) or encrypted file-based storage (fallback
 mode). The client library automatically selects the appropriate mode based on
 server availability.
@@ -20,7 +20,6 @@ falls back to encrypted file storage.
         │  (Binary)   │
         └──────┬──────┘
             │ Unix Socket
-            │ + gRPC
             │ + Peer Credentials
             ↓
         ┌─────────────┐
@@ -235,7 +234,8 @@ no server, no files.
 
 2. **Unix Socket Permissions**: Access controlled by filesystem permissions (0600)
    - Only owning user can connect to socket
-   - Peer credentials provide additional verification
+   - The server refuses clients run by another user, and clients refuse a server
+     run by another user, which could have taken the socket path first
 
 3. **Process Lifetime**: Server runs as daemon process
    - Detached from parent (Setsid)

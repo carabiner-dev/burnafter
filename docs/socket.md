@@ -1,25 +1,31 @@
 # Unix Socket Path Behavior
 
-By default, `burnafter` generates a unique socket path based on the SHA256 hash of
-the client binary:
+By default, `burnafter` generates a unique socket path based on the user and the
+SHA256 hash of the client binary:
 
 ```text
-/tmp/burnafter-<first-16-chars-of-hash>.sock
+/tmp/burnafter-<uid>-<first-16-chars-of-hash>.sock
 ```
 
 This means:
 
 - **Same binary = same socket**: Multiple copies of the same binary share the same server
+- **Different user = different socket**: Users running the same binary get a server each
 - **Different binary = different socket**: Each unique binary version gets its own isolated server
 - **Manual override**: Use `-socket` flag to specify a custom path
 
-Note that two different client binaries can't share the same server,even with the
+Note that two different client binaries can't share the same server, even with the
 same socket as the digest verification fails.
+
+Nor can two users: the client and the server each ask the kernel who runs the
+other one and hang up if it is someone else. A client that finds another user's
+server at its socket uses the fallback storage, or fails to connect if
+`NoFallbackMode` is set.
 
 Example:
 
 ```bash
-# Uses auto-generated socket (e.g., /tmp/burnafter-f440959010e4ebf0.sock)
+# Uses auto-generated socket (e.g., /tmp/burnafter-1000-f440959010e4ebf0.sock)
 burnafter store api-key "secret"
 
 # Uses custom socket path

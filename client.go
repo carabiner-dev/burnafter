@@ -8,15 +8,14 @@ import (
 	"crypto/cipher"
 	"errors"
 	"fmt"
-	"net"
+	"os"
 	"time"
 
 	"github.com/chainguard-dev/clog"
-	"google.golang.org/grpc"
 
-	pb "github.com/carabiner-dev/burnafter/internal/common"
+	"github.com/carabiner-dev/burnafter/internal/common"
+	"github.com/carabiner-dev/burnafter/internal/ipc"
 	isecrets "github.com/carabiner-dev/burnafter/internal/secrets"
-	"github.com/carabiner-dev/burnafter/internal/server"
 	"github.com/carabiner-dev/burnafter/options"
 )
 
@@ -45,8 +44,7 @@ func WithServerLauncher(l ServerLauncher) Option {
 // used to store and retrieve secrets.
 type Client struct {
 	options           *options.Client
-	conn              *grpc.ClientConn
-	client            pb.BurnAfterClient
+	connected         bool // Whether Connect found or started a server
 	serverStartFailed bool // Track if server startup was attempted and failed
 
 	// launcher starts the embedded server when set (see WithServerLauncher).
@@ -90,24 +88,28 @@ func NewClient(opts *options.Client, clientOpts ...Option) *Client {
 	return c
 }
 
-// generateSocketPath creates a socket path based on the client binary's SHA256 hash
+// generateSocketPath creates a socket path based on the user and the client
+// binary's SHA256 hash. A server takes no client of another user, so users
+// running the same binary need one each.
 func generateSocketPath() string {
-	hash, err := pb.GetCurrentBinaryHash()
+	hash, err := common.GetCurrentBinaryHash()
 	if err != nil {
 		// Fallback to a default path if we can't compute the hash
-		return "/tmp/burnafter.sock"
+		return fmt.Sprintf("/tmp/burnafter-%d.sock", os.Geteuid())
 	}
 
 	// Use first 16 characters of hash for the socket name
 	// This provides uniqueness while keeping the filename reasonable
-	return fmt.Sprintf("/tmp/burnafter-%s.sock", hash[:16])
+	return fmt.Sprintf("/tmp/burnafter-%d-%s.sock", os.Geteuid(), hash[:16])
 }
 
 // Connect establishes the connection to the server.
 // If the server is not running, this function spawns the
 // forked process to start listening.
 //
-// If NoServer option is set or server startup fails, fallback mode is used.
+// If NoServer option is set or server startup fails, fallback mode is used. So
+// it is when the server at the socket is run by another user, who would get to
+// read the secrets.
 func (c *Client) Connect(ctx context.Context) error {
 	// In-memory mode keeps secrets ephemeral: no server, no files. Prefer the OS
 	// secure store (kernel keyring) so secret bytes live in kernel memory rather
@@ -150,8 +152,18 @@ func (c *Client) Connect(ctx context.Context) error {
 	}
 
 	// Check if server is already running
-	if c.IsServerRunning(ctx) {
-		return c.dial()
+	err := c.probe(ctx)
+	if err == nil {
+		c.connected = true
+		return nil
+	}
+	if errors.Is(err, ipc.ErrForeignPeer) {
+		c.serverStartFailed = true
+		if c.options.NoFallbackMode {
+			return fmt.Errorf("%w: %w", ErrServerStartFailed, err)
+		}
+		clog.WarnContextf(ctx, "not using the burnafter server at %s, using fallback storage: %v", c.options.SocketPath, err)
+		return nil
 	}
 
 	// Server is not running, start it
@@ -173,7 +185,8 @@ func (c *Client) Connect(ctx context.Context) error {
 	for range 10 {
 		time.Sleep(100 * time.Millisecond)
 		if c.IsServerRunning(ctx) {
-			return c.dial()
+			c.connected = true
+			return nil
 		}
 	}
 
@@ -185,40 +198,32 @@ func (c *Client) Connect(ctx context.Context) error {
 	return nil
 }
 
-// isServerRunning checks if the server is responding
+// IsServerRunning checks if a server of the user running the client is
+// listening at the socket.
 func (c *Client) IsServerRunning(ctx context.Context) bool {
-	d := net.Dialer{Timeout: 1 * time.Second}
-	conn, err := d.DialContext(ctx, "unix", c.options.SocketPath)
-	if err != nil {
-		return false
-	}
-	conn.Close() //nolint:errcheck,gosec
-	return true
+	return c.probe(ctx) == nil
 }
 
-// dial connects to the gRPC server through the unix socket
-func (c *Client) dial() error {
-	// Custom dialer for Unix domain sockets
-	dialer := func(ctx context.Context, addr string) (net.Conn, error) {
-		var d net.Dialer
-		return d.DialContext(ctx, "unix", c.options.SocketPath)
-	}
-
-	// Use "passthrough" as the scheme and a dummy IP address,
-	// the actual connection is made by the custom dialer
-	conn, err := grpc.NewClient(
-		"passthrough:///unix",
-		grpc.WithTransportCredentials(server.NewPeerCredentials()),
-		grpc.WithContextDialer(dialer),
-	)
+// probe connects to the server and hangs up.
+func (c *Client) probe(ctx context.Context) error {
+	ctx, cancel := context.WithTimeout(ctx, 1*time.Second)
+	defer cancel()
+	conn, err := ipc.Dial(ctx, c.options.SocketPath)
 	if err != nil {
-		return fmt.Errorf("failed to dial server: %w", err)
+		return err
 	}
-
-	c.conn = conn
-	c.client = pb.NewBurnAfterClient(conn)
-
+	conn.Close() //nolint:errcheck,gosec
 	return nil
+}
+
+// call sends a request to the server and returns the secret it answers with.
+func (c *Client) call(ctx context.Context, timeout time.Duration, req *ipc.Request) (string, error) {
+	if !c.connected {
+		return "", fmt.Errorf("not connected to server")
+	}
+	ctx, cancel := context.WithTimeout(ctx, timeout)
+	defer cancel()
+	return ipc.Call(ctx, c.options.SocketPath, req)
 }
 
 // startServer starts the embedded server through the configured launcher.
@@ -235,34 +240,20 @@ func (c *Client) Ping(ctx context.Context) error {
 	}
 
 	// Server mode
-	if c.client == nil {
-		return fmt.Errorf("not connected to server")
-	}
-
-	ctx, cancel := context.WithTimeout(ctx, 2*time.Second)
-	defer cancel()
-
-	resp, err := c.client.Ping(ctx, &pb.PingRequest{})
-	if err != nil {
+	if _, err := c.call(ctx, 2*time.Second, &ipc.Request{Op: ipc.OpPing}); err != nil {
 		return fmt.Errorf("pinging server: %w", err)
-	}
-
-	if !resp.Alive {
-		return fmt.Errorf("server not alive")
 	}
 
 	return nil
 }
 
-// Close closes the connection to the server. In in-memory mode it forgets
-// every secret the client holds.
+// Close ends the use of the server, which keeps running. In in-memory mode it
+// forgets every secret the client holds.
 func (c *Client) Close() error {
 	if c.useMemory() {
 		c.forgetMemory()
 		return nil
 	}
-	if c.conn != nil {
-		return c.conn.Close()
-	}
+	c.connected = false
 	return nil
 }

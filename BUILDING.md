@@ -12,7 +12,7 @@ library consumers.
 ### Quick Start
 
 ```bash
-# Build everything (protos, server binaries, and client)
+# Build everything (server binaries and client)
 make all
 
 # Or build just the client (requires server binaries to be pre-built)
@@ -25,7 +25,7 @@ Server binaries are pre-compiled for multiple platforms and embedded into the
 client library:
 
 - **Platforms**: linux/amd64, linux/arm64, darwin/amd64, darwin/arm64
-- **Compression**: gzip -9 (3.5-3.9 MB per platform)
+- **Compression**: gzip -9 (1.5-1.7 MB per platform)
 - **Location**: `internal/client/embedded/{os}/{arch}/burnafter-server.gz`
 - **Build Tags**: Each platform uses build tags to embed only the required binary
 
@@ -78,9 +78,9 @@ internal/client/embedded/
 
 The client binary includes only the server binary for its target platform:
 
-- Compressed server binary: ~3.5-3.9 MB (platform-specific)
-- Client code: ~15 MB
-- **Total**: ~19 MB
+- Compressed server binary: ~1.5-1.7 MB (platform-specific)
+- Client code: ~6 MB
+- **Total**: ~8 MB
 
 ## Development Workflow
 
