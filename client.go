@@ -45,8 +45,9 @@ func WithServerLauncher(l ServerLauncher) Option {
 // used to store and retrieve secrets.
 type Client struct {
 	options           *options.Client
-	connected         bool // Whether Connect found or started a server
-	serverStartFailed bool // Track if server startup was attempted and failed
+	connected         bool  // Whether Connect found or started a server
+	serverStartFailed bool  // Track if server startup was attempted and failed
+	fallbackReason    error // Why files are used in place of the server
 
 	// launcher starts the embedded server when set (see WithServerLauncher).
 	// When nil, the client never spawns a server and uses the file/in-memory
@@ -163,11 +164,7 @@ func (c *Client) Connect(ctx context.Context) error {
 	// WithServerLauncher(embedded.Launch) to enable it). Use the file fallback
 	// unless the caller requires the server.
 	if c.launcher == nil {
-		c.serverStartFailed = true
-		if c.options.NoFallbackMode {
-			return ErrServerStartFailed
-		}
-		return nil
+		return c.stepDown(ctx, errNoLauncher)
 	}
 
 	// Check if server is already running
@@ -177,12 +174,7 @@ func (c *Client) Connect(ctx context.Context) error {
 		return nil
 	}
 	if errors.Is(err, ipc.ErrForeignPeer) {
-		c.serverStartFailed = true
-		if c.options.NoFallbackMode {
-			return fmt.Errorf("%w: %w", ErrServerStartFailed, err)
-		}
-		clog.WarnContextf(ctx, "not using the burnafter server at %s, using fallback storage: %v", c.options.SocketPath, err)
-		return nil
+		return c.stepDown(ctx, fmt.Errorf("the one at %s: %w", c.options.SocketPath, err))
 	}
 
 	// Server is not running, start it
@@ -192,12 +184,7 @@ func (c *Client) Connect(ctx context.Context) error {
 		// containerized runtimes). By default this is not fatal: fall back to
 		// encrypted file storage. Callers that require the server (and want a
 		// hard failure instead of degrading) set NoFallbackMode.
-		c.serverStartFailed = true
-		if c.options.NoFallbackMode {
-			return fmt.Errorf("%w: %w", ErrServerStartFailed, err)
-		}
-		clog.WarnContextf(ctx, "could not start burnafter server, using fallback storage: %v", err)
-		return nil
+		return c.stepDown(ctx, fmt.Errorf("starting it: %w", err))
 	}
 
 	// Wait for the server to be ready
@@ -209,12 +196,7 @@ func (c *Client) Connect(ctx context.Context) error {
 		}
 	}
 
-	// Server failed to start, mark as failed and use fallback
-	c.serverStartFailed = true
-	if c.options.NoFallbackMode {
-		return ErrServerStartFailed
-	}
-	return nil
+	return c.stepDown(ctx, fmt.Errorf("it was started and does not answer at %s", c.options.SocketPath))
 }
 
 // IsServerRunning checks if a server of the user running the client is

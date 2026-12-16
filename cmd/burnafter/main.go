@@ -151,6 +151,9 @@ func runStore(ctx context.Context, opts *options.Client, args []string) error {
 		return fmt.Errorf("failed to store secret: %w", err)
 	}
 
+	if reason := c.FallbackReason(); reason != nil {
+		fmt.Fprintf(os.Stderr, "Warning: the server cannot be used, the secret is in an encrypted file: %v\n", reason)
+	}
 	fmt.Printf("Secret %q stored successfully\n", name)
 	return nil
 }
