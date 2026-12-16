@@ -117,8 +117,11 @@ utility that can be used to store secrets from shell scripts, etc.
 ### Basic Commands
 
 ```bash
-# Store a secret (with 2-hour TTL)
-burnafter store api-key "my-secret-token" 7200
+# Store a secret: it asks for it and does not show what you type
+burnafter store api-key
+
+# Store what another program prints (with 2-hour TTL)
+pass show api-key | burnafter store api-key - 7200
 
 # Retrieve a secret
 burnafter get api-key
@@ -150,10 +153,10 @@ a more in depth guide.
 
 ```bash
 # Store for 4 hours (default)
-burnafter store github-token "ghp_xxxxxxxxxxxx"
+gh auth token | burnafter store github-token
 
 # Store for 1 hour (3600 seconds)
-burnafter store github-token "ghp_xxxxxxxxxxxx" 3600
+gh auth token | burnafter store github-token - 3600
 ```
 
 #### Use in Scripts
@@ -165,7 +168,7 @@ free to suggest features to improve it.
 #!/bin/bash
 
 # Secrets can be stored on first run:
-burnafter store db-password "$(pass show prod/db)"
+pass show prod/db | burnafter store db-password
 
 # Retrieve secret in a script
 DB_PASS=$(burnafter get db-password)

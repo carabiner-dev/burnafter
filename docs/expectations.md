@@ -101,10 +101,10 @@ The command line always allows files, and warns when it stores a secret in one.
   and let it use the secret.
 - **Protect a secret once you have it.** After `Get` it is in the memory of your
   program, and what you print or put in the environment is out of its hands.
-- **Hide what you type.** `burnafter store` takes the secret as an argument. It
-  may stay in the history of your shell and, while the command runs, other users
-  may see it in the list of processes. Programs that use the library do not have
-  this problem.
+- **Hide a secret in the arguments.** Let `burnafter store` ask for the secret or
+  read it from another program. If you give it as an argument it may stay in the
+  history of your shell and, while the command runs, other users may see it in
+  the list of processes.
 - **Keep secrets for good.** They may be gone at any time: when the server stops,
   you log out or the program is updated. Keep the original somewhere else.
 

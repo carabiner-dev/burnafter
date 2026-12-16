@@ -19,12 +19,16 @@ go run ./cmd/burnafter
 ### Store a secret
 
 ```bash
-# Store with default TTL (4 hours)
-./burnafter store my-api-key "sk-1234567890abcdef"
+# Store with default TTL (4 hours). It asks for the secret and does not show it
+./burnafter store my-api-key
 
-# Store with custom TTL (2 hours = 7200 seconds)
-./burnafter store github-token "ghp_xxxxxxxxxxxx" 7200
+# Store what another program prints, with custom TTL (2 hours = 7200 seconds)
+gh auth token | ./burnafter store github-token - 7200
 ```
+
+The secret can also go in the arguments, in place of the dash, as in the tests
+below. Do not do it with a real one: it goes to the history of the shell and
+other users may see it in the list of processes.
 
 ### Retrieve a secret
 
@@ -46,7 +50,7 @@ go run ./cmd/burnafter
 
 ```bash
 # Store from password manager
-./burnafter store db-password "$(pass show prod/database)"
+pass show prod/database | ./burnafter store db-password
 ```
 
 ### Use in Scripts
@@ -55,7 +59,7 @@ go run ./cmd/burnafter
 #!/bin/bash
 # Store secret on first run
 if ! ./burnafter ping &>/dev/null; then
-    ./burnafter store api-key "$MY_SECRET_KEY" 14400
+    echo "$MY_SECRET_KEY" | ./burnafter store api-key - 14400
 fi
 
 # Use in your application
@@ -67,7 +71,7 @@ curl -H "Authorization: Bearer $API_KEY" https://api.example.com/data
 
 ```bash
 # In your CI job
-./burnafter store deploy-token "$CI_DEPLOY_TOKEN" 3600
+echo "$CI_DEPLOY_TOKEN" | ./burnafter store deploy-token - 3600
 
 # Later in the pipeline
 terraform apply -var "token=$(./burnafter get deploy-token)"
@@ -169,9 +173,9 @@ The server automatically shuts down when:
 1. **Multiple Secrets**: Each secret has its own name and TTL
 
    ```bash
-   ./burnafter store github-token "ghp_xxx" 7200
-   ./burnafter store gitlab-token "glpat_xxx" 7200
-   ./burnafter store db-password "secret123" 3600
+   ./burnafter store github-token - 7200
+   ./burnafter store gitlab-token - 7200
+   ./burnafter store db-password - 3600
    ```
 
 2. **Scripting**: Use command substitution to avoid exposing secrets
