@@ -18,8 +18,7 @@ import (
 	"sync"
 	"time"
 
-	"github.com/chainguard-dev/clog"
-
+	isecrets "github.com/carabiner-dev/burnafter/internal/secrets"
 	"github.com/carabiner-dev/burnafter/secrets"
 )
 
@@ -89,17 +88,15 @@ func (h *heapStore) forget(names []string) {
 // salted hash of the secret's name: clients cannot overwrite each other's
 // secrets, and the names stay out of sight.
 //
-// The kernel allows a user little room for keys (20 KB and 200 keys by
-// default, unless it is root) and 32 KB for one. A secret it does not take
-// goes to overflow, in the process heap and encrypted all the same.
+// A secret the keyring does not take stays in the process heap, encrypted all
+// the same (see isecrets.OverflowStorage).
 type keyringStore struct {
-	storage  secrets.Storage
-	salt     []byte
-	overflow *heapStore
+	storage secrets.Storage
+	salt    []byte
 }
 
 func newKeyringStore(storage secrets.Storage) *keyringStore {
-	return &keyringStore{storage: storage, salt: randomBytes(sha256.Size), overflow: newHeapStore()}
+	return &keyringStore{storage: isecrets.NewOverflowStorage(storage), salt: randomBytes(sha256.Size)}
 }
 
 // id is what a secret is filed under in the keyring.
@@ -110,20 +107,10 @@ func (k *keyringStore) id(name string) string {
 }
 
 func (k *keyringStore) put(ctx context.Context, name string, s memSecret) error {
-	if err := k.storage.Store(ctx, k.id(name), &secrets.Payload{EncryptedData: marshalMemSecret(s)}); err != nil {
-		clog.FromContext(ctx).Debugf("in-memory secrets: the keyring refused a secret, keeping it in the heap: %v", err)
-		// Whatever the keyring had under the name is not the secret any more.
-		_ = k.storage.Delete(ctx, k.id(name)) //nolint:errcheck // the overflow is read first
-		return k.overflow.put(ctx, name, s)
-	}
-	k.overflow.del(ctx, name)
-	return nil
+	return k.storage.Store(ctx, k.id(name), &secrets.Payload{EncryptedData: marshalMemSecret(s)})
 }
 
 func (k *keyringStore) get(ctx context.Context, name string) (memSecret, bool, error) {
-	if s, ok, err := k.overflow.get(ctx, name); ok || err != nil {
-		return s, ok, err
-	}
 	payload, err := k.storage.Get(ctx, k.id(name))
 	if err != nil {
 		// A retrieval failure (including "not found", which the kernel keyring
@@ -142,7 +129,6 @@ func (k *keyringStore) get(ctx context.Context, name string) (memSecret, bool, e
 }
 
 func (k *keyringStore) del(ctx context.Context, name string) {
-	k.overflow.del(ctx, name)
 	_ = k.storage.Delete(ctx, k.id(name)) //nolint:errcheck // best-effort
 }
 

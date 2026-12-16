@@ -311,8 +311,11 @@ func TestInMemory_KeyringFull(t *testing.T) {
 	if err := c.Close(); err != nil {
 		t.Fatalf("Close: %v", err)
 	}
-	if n := len(storage.m) + len(c.mem.(*keyringStore).overflow.m); n != 0 { //nolint:errcheck,forcetypeassert // set above
-		t.Errorf("%d secrets are held after Close", n)
+	if len(storage.m) != 0 {
+		t.Errorf("%d secrets are in the keyring after Close", len(storage.m))
+	}
+	if _, ok, _ := c.mem.get(ctx, "in-heap"); ok { //nolint:errcheck // not found is one
+		t.Error("a secret is in the heap after Close")
 	}
 }
 

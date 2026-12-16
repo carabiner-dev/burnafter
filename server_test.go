@@ -57,7 +57,7 @@ func TestServer_StoreGetPing(t *testing.T) {
 	if err := c.Ping(ctx); err != nil {
 		t.Errorf("Ping: %v", err)
 	}
-	for _, secret := range []string{"v", "", "new\x00ñ", strings.Repeat("x", 4_000)} {
+	for _, secret := range []string{"v", "", "new\x00ñ", strings.Repeat("x", 1_000_000)} {
 		if err := c.Store(ctx, "k", secret, options.WithTTL(60)); err != nil {
 			t.Fatalf("Store: %v", err)
 		}
@@ -107,6 +107,24 @@ func TestServer_Limits(t *testing.T) {
 	}
 	if err := c.Store(ctx, "another", "v", options.WithTTL(60)); err == nil {
 		t.Error("a second secret was stored, the limit being one")
+	}
+}
+
+// The server holds as many secrets as it says, though the kernel keyring has
+// no room for them.
+func TestServer_MoreThanTheKeyringTakes(t *testing.T) {
+	ctx := t.Context()
+	c, _ := newServerClient(t, nil)
+	secret := strings.Repeat("x", 2_000)
+	for i := range c.options.MaxSecrets {
+		if err := c.Store(ctx, fmt.Sprintf("k%d", i), secret, options.WithTTL(60)); err != nil {
+			t.Fatalf("storing secret %d: %v", i, err)
+		}
+	}
+	for i := range c.options.MaxSecrets {
+		if got, err := c.Get(ctx, fmt.Sprintf("k%d", i)); err != nil || got != secret {
+			t.Errorf("reading secret %d: %d bytes, %v", i, len(got), err)
+		}
 	}
 }
 

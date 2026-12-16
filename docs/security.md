@@ -100,7 +100,9 @@ falls back to encrypted file storage.
 
 #### Storage
 
-- **Linux**: Secrets stored in kernel keyring (process-scoped, never swapped to disk)
+- **Linux**: Secrets stored in kernel keyring (process-scoped, never swapped to
+  disk). Those it does not take are kept in the server's memory, encrypted the
+  same way
 - **Others**: Secrets encrypted in memory using AES-256-GCM
 - Secrets never written to disk in either case
 - Keys derived on-demand, never stored
@@ -319,7 +321,9 @@ no server, no files.
 - **Secret Storage**: Uses the kernel keyring (`KEY_SPEC_PROCESS_KEYRING`) for maximum security
   - Secrets stored in kernel space (never swapped to disk)
   - Process-isolated (automatic cleanup when server exits)
-  - Falls back to memory storage if keyring unavailable
+  - Falls back to memory storage if keyring unavailable, and for the secrets it
+    does not take: the kernel takes 32 KB a secret and by default, unless the
+    user is root, 20 KB and 200 secrets in all
 - **Server Execution**: Uses `memfd_create` for in-memory execution (when available)
   - Fallback to temp file if SELinux blocks memfd execution
 - **Peer Credentials**: `SO_PEERCRED` socket option for client authentication

@@ -76,7 +76,8 @@ func NewServer(ctx context.Context, opts *options.Server) (*Server, error) {
 	keyringStorage, err := isecrets.NewKeyringStorage(ctx)
 	if err == nil {
 		clog.FromContext(ctx).Debug("Using kernel keyring storage for secrets")
-		storage = keyringStorage
+		// What the keyring does not take is kept in memory.
+		storage = isecrets.NewOverflowStorage(keyringStorage)
 	}
 
 	// .. but fall back to memory storage if not available
