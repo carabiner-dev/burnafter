@@ -221,7 +221,8 @@ no server, no files.
    - New binary cannot decrypt secrets from old binary
 
 2. **Same User Access**: Processes running as the same user can potentially access secrets
-   - Server mode: Can attach debugger to server process memory
+   - Server mode: Cannot attach a debugger to the server, nor on Linux read its
+     memory. Root can
    - Fallback mode: Can read encrypted files (but need key)
    - Both modes: Still requires key derivation (nonce + binary hash)
    - The binary check stops other programs from asking for the secrets. It does

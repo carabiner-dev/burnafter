@@ -103,7 +103,7 @@ other protection mechhanisms.
 
 #### Does NOT Protect Against
 
-- Debuggers attached to server process
+- Debuggers attached to the client program (the server does not let them attach)
 - Root/admin users attaching to server process
 
 ## Usage
