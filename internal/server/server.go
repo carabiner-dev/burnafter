@@ -224,9 +224,8 @@ func (s *Server) handle(ctx context.Context, pid int32, req *ipc.Request) (strin
 		return "", fmt.Errorf("unknown request %d", req.Op)
 	}
 
-	// Read the client binary information. This includes the hash which is used
-	// to derive the encryption key.
-	_, clientHash, err := common.GetClientBinaryInfo(pid)
+	// The hash of the client's binary is used to derive the encryption key.
+	clientHash, err := common.GetClientBinaryHash(pid)
 	if err != nil {
 		return "", fmt.Errorf("failed to verify client binary: %w", err)
 	}

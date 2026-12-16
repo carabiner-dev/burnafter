@@ -9,53 +9,34 @@ import (
 	"fmt"
 	"io"
 	"os"
-	"path/filepath"
 )
 
-// GetClientBinaryInfo extracts the binary path and hash from the client's PID
-func GetClientBinaryInfo(pid int32) (binaryPath, binaryHash string, err error) {
-	binaryPath, err = getBinaryPath(pid)
+// GetClientBinaryHash returns the SHA256 hash of the binary a process runs.
+func GetClientBinaryHash(pid int32) (string, error) {
+	file, err := openBinary(pid)
 	if err != nil {
-		return "", "", fmt.Errorf("reading binary path %q: %w", binaryPath, err)
+		return "", fmt.Errorf("opening the binary of process %d: %w", pid, err)
 	}
-
-	// Compute SHA256 hash of the binary
-	binaryHash, err = HashFile(binaryPath)
-	if err != nil {
-		return "", "", fmt.Errorf("hashing client binary: %w", err)
-	}
-
-	return binaryPath, binaryHash, nil
+	return hashBinary(file)
 }
 
-// HashFile computes the SHA256 hash of a file
-func HashFile(path string) (string, error) {
-	file, err := os.Open(path)
+// GetCurrentBinaryHash returns the SHA256 hash of the binary of this process.
+func GetCurrentBinaryHash() (string, error) {
+	file, err := openCurrentBinary()
 	if err != nil {
-		return "", fmt.Errorf("failed to open file: %w", err)
+		return "", fmt.Errorf("opening the binary of this process: %w", err)
 	}
+	return hashBinary(file)
+}
+
+// hashBinary hashes a file and closes it.
+func hashBinary(file *os.File) (string, error) {
 	defer file.Close() //nolint:errcheck
 
 	hasher := sha256.New()
 	if _, err := io.Copy(hasher, file); err != nil {
-		return "", fmt.Errorf("hashing file: %w", err)
+		return "", fmt.Errorf("hashing binary: %w", err)
 	}
 
 	return hex.EncodeToString(hasher.Sum(nil)), nil
-}
-
-// GetCurrentBinaryHash returns the hash of the currently running binary
-func GetCurrentBinaryHash() (string, error) {
-	exePath, err := os.Executable()
-	if err != nil {
-		return "", fmt.Errorf("getting the executable path: %w", err)
-	}
-
-	// Resolve symlinks
-	exePath, err = filepath.EvalSymlinks(exePath)
-	if err != nil {
-		return "", fmt.Errorf("resolving symlinks: %w", err)
-	}
-
-	return HashFile(exePath)
 }

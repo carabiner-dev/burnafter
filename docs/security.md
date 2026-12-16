@@ -92,7 +92,9 @@ falls back to encrypted file storage.
 
 - Unix socket peer credential verification (`SO_PEERCRED` on Linux, `LOCAL_PEERCRED` on macOS)
 - Server validates:
-  1. Client binary hash matches server's parent binary
+  1. Client binary hash matches the one that stored the secret. On Linux the
+     server hashes the file the process is running (`/proc/<pid>/exe`), so a
+     binary that was moved, deleted or replaced on disk does not fool it
   2. Client nonce matches server's compile-time nonce
   3. Client UID/PID from socket credentials
 
@@ -212,6 +214,9 @@ no server, no files.
    - Server mode: Can attach debugger to server process memory
    - Fallback mode: Can read encrypted files (but need key)
    - Both modes: Still requires key derivation (nonce + binary hash)
+   - The binary check stops other programs from asking for the secrets. It does
+     not stop a program of the same user that takes control of the right one,
+     for example by running it under a debugger
 
 3. **Key Derivation**: In the server and fallback modes encryption keys are never stored; derived on-demand from:
    - Client nonce (compile-time constant)
