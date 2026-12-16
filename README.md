@@ -181,7 +181,8 @@ is identical across all of them:
   long-lived daemon that just needs an ephemeral secure cache. It prefers the
   kernel keyring (kernel memory) where available and otherwise uses an encrypted
   heap map. The key is random, made for each client and never leaves it, so two
-  clients never read each other's secrets.
+  clients never read each other's secrets. Recent Linux kernels keep it where
+  nobody reading the memory of the process finds it.
 
 ##### The embedded server is opt-in
 

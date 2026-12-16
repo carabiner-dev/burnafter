@@ -5,7 +5,6 @@ package burnafter
 
 import (
 	"context"
-	"crypto/cipher"
 	"errors"
 	"fmt"
 	"os"
@@ -15,6 +14,7 @@ import (
 
 	"github.com/carabiner-dev/burnafter/internal/common"
 	"github.com/carabiner-dev/burnafter/internal/ipc"
+	"github.com/carabiner-dev/burnafter/internal/memkey"
 	isecrets "github.com/carabiner-dev/burnafter/internal/secrets"
 	"github.com/carabiner-dev/burnafter/options"
 )
@@ -57,9 +57,13 @@ type Client struct {
 	// Defaults to the heap store and may be upgraded to the keyring in Connect.
 	mem secretStore
 
-	// memAEAD encrypts what mem holds, with a random key made for this client
-	// and kept nowhere else (see newMemAEAD). Only set in in-memory mode.
-	memAEAD cipher.AEAD
+	// memKey encrypts what mem holds. It is random, made for this client and
+	// kept nowhere else. Only set in in-memory mode.
+	//
+	// The other modes derive a key for every operation because another process
+	// has to find it again. Nothing in memory outlives the client, so here
+	// there is no need to make it out of what others can find out too.
+	memKey *memkey.Key
 
 	// memIndex is what mem holds, for the limits and the cleanup.
 	memIndex memIndex
@@ -80,7 +84,7 @@ func NewClient(opts *options.Client, clientOpts ...Option) *Client {
 		mem: newHeapStore(),
 	}
 	if opts.InMemory {
-		c.memAEAD = newMemAEAD()
+		c.memKey = memkey.New()
 	}
 	for _, o := range clientOpts {
 		o(c)
@@ -117,6 +121,9 @@ func (c *Client) Connect(ctx context.Context) error {
 	// NewClient) when the keyring isn't available — e.g. a sandbox without
 	// keyctl, or a non-Linux host where the keyring isn't ephemeral.
 	if c.options.InMemory {
+		if !c.memKey.Hidden() {
+			clog.FromContext(ctx).Debug("in-memory secrets: the system cannot hide the key from who reads this process's memory")
+		}
 		if ks, err := isecrets.NewKeyringStorage(ctx); err == nil {
 			c.mem = newKeyringStore(ks)
 			clog.FromContext(ctx).Debug("in-memory secrets: using OS kernel keyring")

@@ -5,7 +5,6 @@ package burnafter
 
 import (
 	"context"
-	"crypto/cipher"
 	"crypto/hmac"
 	"crypto/rand"
 	"crypto/sha256"
@@ -23,7 +22,7 @@ import (
 )
 
 // memSecret is an encrypted secret held in an ephemeral backend. The plaintext
-// is never stored: it is sealed with the client's random AES-256-GCM key, so
+// is never stored: it is sealed with the client's random key, so
 // neither the keyring payload nor the heap map exposes it.
 type memSecret struct {
 	nonce      []byte
@@ -178,23 +177,6 @@ func randomBytes(n int) []byte {
 	return b
 }
 
-// newMemAEAD returns the cipher of an in-memory client, over a key drawn at
-// random and held only by the cipher.
-//
-// The other modes derive a key for every operation because the key has to be
-// found again by another process. In memory nothing outlives the client, so
-// there is nothing to find again: a random key cannot be worked out from the
-// binary, the nonce and the name, which are no secrets, and it spares each
-// read hashing the binary and stretching the result.
-func newMemAEAD() cipher.AEAD {
-	gcm, err := newGCM(randomBytes(aesKeySize))
-	if err != nil {
-		// AES takes any key of this size and GCM any AES cipher.
-		panic(fmt.Sprintf("burnafter: creating the in-memory cipher: %v", err))
-	}
-	return gcm
-}
-
 // memAAD is what a sealed secret is bound to besides the key: its name and
 // its expiry. All the secrets of a client share one key, so without it an
 // entry could be passed off as another or have its expiry pushed back.
@@ -266,12 +248,8 @@ func (c *Client) storeInMemory(ctx context.Context, name string, secret []byte, 
 
 	// An expiry before 1970 is as past as any: the keyring blob holds no sign.
 	at := max(expiry.Unix(), 0)
-	nonce := randomBytes(gcmNonceSize)
-	if err := c.mem.put(ctx, name, memSecret{
-		nonce:      nonce,
-		ciphertext: c.memAEAD.Seal(nil, nonce, secret, memAAD(name, at)),
-		expiry:     at,
-	}); err != nil {
+	nonce, ciphertext := c.memKey.Seal(secret, memAAD(name, at))
+	if err := c.mem.put(ctx, name, memSecret{nonce: nonce, ciphertext: ciphertext, expiry: at}); err != nil {
 		return err
 	}
 	if c.memIndex.expiry == nil {
@@ -305,7 +283,7 @@ func (c *Client) getFromMemory(ctx context.Context, name string) ([]byte, error)
 		c.dropFromMemory(ctx, name)
 		return nil, fmt.Errorf("secret expired")
 	}
-	plaintext, err := c.memAEAD.Open(nil, s.nonce, s.ciphertext, memAAD(name, s.expiry))
+	plaintext, err := c.memKey.Open(s.nonce, s.ciphertext, memAAD(name, s.expiry))
 	if err != nil {
 		return nil, fmt.Errorf("failed to decrypt: %w", err)
 	}

@@ -173,8 +173,9 @@ In-memory mode (`options.InMemory`) keeps secrets for the life of one client:
 no server, no files.
 
 - Algorithm: AES-256-GCM with a random nonce per secret
-- Key: 32 random bytes drawn when the client is created, held only by that
-  client. It is not derived from the binary, the client nonce or the name,
+- Key: 64 random bytes drawn when the client is created, held only by that
+  client. Each secret is encrypted with a key derived from it and from the
+  secret's nonce. It is not derived from the binary, the client nonce or the name,
   which anyone who can read the binary knows
 - The name and the expiry of a secret are authenticated with it: an entry
   cannot be passed off as another or have its expiry changed
@@ -187,8 +188,15 @@ no server, no files.
 - `MaxSecrets` and `MaxSecretSize` apply, zero being no limit. Expired secrets
   are removed once a minute while the client is being used, and closing it
   removes them all
-- The key is in the memory of the process, as is every secret it reads: whoever
-  can read that memory can read the secrets
+- On Linux the key is in memory that only the process itself can read
+  (`memfd_secret`): debuggers, other processes and core dumps do not get it.
+  This takes Linux 5.14 or later with it enabled, as it is by default since
+  6.5. Such a system does not hibernate while the client is in use
+- Where there is no such memory the key is in that of the process, and whoever
+  can read it can read the secrets. On Linux it is at least left out of core
+  dumps and, where allowed, of swap
+- The secrets that the process reads are in its memory until it writes
+  something else there, as are those it stores
 
 ### Security Comparison
 
