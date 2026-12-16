@@ -25,7 +25,7 @@ Usage:
   burnafter ping                                                            Check if server is running
   
 Options:
-  -socket string    Socket path (defaults to random tmp path)
+  -socket string    Socket path (defaults to one in a private directory)
   -debug            Enable debug output
 
 Secret Expiration:
@@ -33,7 +33,7 @@ Secret Expiration:
   1. Inactivity timeout: Not accessed for ttl_seconds (resets on each read)
   2. Absolute deadline: absolute_expiration_secs elapsed since storage (optional)
 
-Secrets are zero-wiped after expiring. Once a server is no longer guarding any
+Secrets are removed after expiring. Once a server is no longer guarding any
 secrets, it shuts down.
 
 Examples:

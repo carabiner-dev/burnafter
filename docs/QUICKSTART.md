@@ -82,7 +82,7 @@ terraform apply -var "token=$(./burnafter get deploy-token)"
 # Output: hello world
 
 # Verify server auto-start
-pkill -f "burnafter.*server"
+pkill -f '"socket_path":.*burnafter'
 ./burnafter store auto-test "works!" 300
 ./burnafter get auto-test
 # Output: works!
@@ -135,7 +135,7 @@ Ensures that secrets are wiped out when the serve restarts.
 ./burnafter store temp-secret "sensitive data"
 
 # Kill and restart server (secret becomes unrecoverable)
-pkill -f "burnafter.*server"
+pkill -f '"socket_path":.*burnafter'
 
 # Try to retrieve (will fail - new server session ID)
 ./burnafter get temp-secret
@@ -149,7 +149,6 @@ pkill -f "burnafter.*server"
 
 The server automatically shuts down when:
 
-- No activity for 10 minutes (inactivity timeout)
 - All secrets have expired (no secrets remaining)
 
 ```bash
