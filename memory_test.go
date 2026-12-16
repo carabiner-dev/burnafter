@@ -6,6 +6,7 @@ package burnafter
 import (
 	"bytes"
 	"context"
+	"errors"
 	"fmt"
 	"testing"
 	"time"
@@ -21,11 +22,16 @@ const testNonce = "test-nonce"
 // code path on any platform (the real kernel keyring is Linux-only).
 type fakeStorage struct {
 	m map[string]*secrets.Payload
+	// full has it refuse every secret, as a keyring out of quota does.
+	full bool
 }
 
 func newFakeStorage() *fakeStorage { return &fakeStorage{m: map[string]*secrets.Payload{}} }
 
 func (f *fakeStorage) Store(_ context.Context, name string, p *secrets.Payload) error {
+	if f.full {
+		return errors.New("disk quota exceeded")
+	}
 	f.m[name] = p
 	return nil
 }
@@ -186,6 +192,127 @@ func TestInMemory_SecretIsBoundToItsEntry(t *testing.T) {
 	store.m["k"] = extended
 	if _, err := c.Get(ctx, "k"); err == nil {
 		t.Error("the secret opened with its expiry pushed back")
+	}
+}
+
+// A client holds no more secrets than it may, and none over the size.
+func TestInMemory_Limits(t *testing.T) {
+	ctx := context.Background()
+	c := newInMemoryClient()
+	c.options.MaxSecrets, c.options.MaxSecretSize = 2, 4
+
+	if err := c.Store(ctx, "big", "12345", options.WithTTL(60)); err == nil {
+		t.Error("a secret over the size was stored")
+	}
+	for _, name := range []string{"a", "b"} {
+		if err := c.Store(ctx, name, "1234", options.WithTTL(60)); err != nil {
+			t.Fatalf("Store %s: %v", name, err)
+		}
+	}
+	if err := c.Store(ctx, "c", "v", options.WithTTL(60)); err == nil {
+		t.Error("a third secret was stored, the limit being two")
+	}
+	if err := c.Store(ctx, "a", "new", options.WithTTL(60)); err != nil {
+		t.Errorf("replacing a secret at the limit: %v", err)
+	}
+
+	// An expired secret takes no room, even just after a sweep.
+	if err := c.Store(ctx, "b", "v", options.WithAbsoluteExpiration(time.Now().Add(-time.Minute).Unix())); err != nil {
+		t.Fatalf("Store: %v", err)
+	}
+	if err := c.Store(ctx, "c", "v", options.WithTTL(60)); err != nil {
+		t.Errorf("with an expired secret to make room: %v", err)
+	}
+
+	if err := c.Delete(ctx, "a"); err != nil {
+		t.Fatalf("Delete: %v", err)
+	}
+	if err := c.Store(ctx, "d", "v", options.WithTTL(60)); err != nil {
+		t.Errorf("with room made by a delete: %v", err)
+	}
+
+	// No limit is set by leaving it at zero.
+	c.options.MaxSecrets, c.options.MaxSecretSize = 0, 0
+	if err := c.Store(ctx, "big", "12345", options.WithTTL(60)); err != nil {
+		t.Errorf("with no limits: %v", err)
+	}
+}
+
+// Expired secrets are removed though nobody asks for them, and closing the
+// client removes the rest.
+func TestInMemory_ForgetsWhatItHolds(t *testing.T) {
+	ctx := context.Background()
+	c := newInMemoryClient()
+	store := newHeapStore()
+	c.mem = store
+	if err := c.Store(ctx, "old", "v", options.WithAbsoluteExpiration(time.Now().Add(-time.Minute).Unix())); err != nil {
+		t.Fatalf("Store: %v", err)
+	}
+	if err := c.Store(ctx, "k", "v", options.WithTTL(60)); err != nil {
+		t.Fatalf("Store: %v", err)
+	}
+
+	c.memIndex.swept = time.Now().Add(-2 * memSweepInterval)
+	if _, err := c.Get(ctx, "k"); err != nil {
+		t.Fatalf("Get: %v", err)
+	}
+	if _, ok := store.m["old"]; ok || len(store.m) != 1 {
+		t.Errorf("held after a sweep: %d secrets, the expired one among them: %v", len(store.m), ok)
+	}
+
+	if err := c.Close(); err != nil {
+		t.Fatalf("Close: %v", err)
+	}
+	if len(store.m) != 0 {
+		t.Errorf("%d secrets are held after Close", len(store.m))
+	}
+}
+
+// A secret the keyring does not take is kept in the heap, and the one it
+// replaces is never read again.
+func TestInMemory_KeyringFull(t *testing.T) {
+	ctx := context.Background()
+	c := newInMemoryClient()
+	storage := newFakeStorage()
+	c.mem = newKeyringStore(storage)
+	check := func(value string, inKeyring int) {
+		t.Helper()
+		if err := c.Store(ctx, "k", value, options.WithTTL(60)); err != nil {
+			t.Fatalf("Store: %v", err)
+		}
+		if got, err := c.Get(ctx, "k"); err != nil || got != value {
+			t.Errorf("Get = (%q, %v), want %q", got, err, value)
+		}
+		if len(storage.m) != inKeyring {
+			t.Errorf("%d secrets in the keyring, want %d", len(storage.m), inKeyring)
+		}
+	}
+	check("first", 1)
+	storage.full = true
+	check("second", 0)
+	storage.full = false
+	check("third", 1)
+
+	storage.full = true
+	check("fourth", 0)
+	if err := c.Delete(ctx, "k"); err != nil {
+		t.Fatalf("Delete: %v", err)
+	}
+	if _, err := c.Get(ctx, "k"); err == nil {
+		t.Error("the secret is still there after its delete")
+	}
+
+	// Closing empties both.
+	if err := c.Store(ctx, "in-heap", "v", options.WithTTL(60)); err != nil {
+		t.Fatalf("Store: %v", err)
+	}
+	storage.full = false
+	check("fifth", 1)
+	if err := c.Close(); err != nil {
+		t.Fatalf("Close: %v", err)
+	}
+	if n := len(storage.m) + len(c.mem.(*keyringStore).overflow.m); n != 0 { //nolint:errcheck,forcetypeassert // set above
+		t.Errorf("%d secrets are held after Close", n)
 	}
 }
 

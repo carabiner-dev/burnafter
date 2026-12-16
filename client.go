@@ -62,6 +62,9 @@ type Client struct {
 	// memAEAD encrypts what mem holds, with a random key made for this client
 	// and kept nowhere else (see newMemAEAD). Only set in in-memory mode.
 	memAEAD cipher.AEAD
+
+	// memIndex is what mem holds, for the limits and the cleanup.
+	memIndex memIndex
 }
 
 // NewClient creates a new client instance.
@@ -251,8 +254,13 @@ func (c *Client) Ping(ctx context.Context) error {
 	return nil
 }
 
-// Close closes the connection to the server.
+// Close closes the connection to the server. In in-memory mode it forgets
+// every secret the client holds.
 func (c *Client) Close() error {
+	if c.useMemory() {
+		c.forgetMemory()
+		return nil
+	}
 	if c.conn != nil {
 		return c.conn.Close()
 	}

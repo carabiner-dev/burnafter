@@ -285,7 +285,7 @@ err := client.Store(ctx, "temp-token", "secret",
 
 Burnafter enforces limits to prevent resource exhaustion:
 
-- **Maximum Secrets**: 100 secrets per server instance (configurable via `options.MaxSecrets`)
+- **Maximum Secrets**: 100 secrets per server instance or in-memory client (configurable via `options.MaxSecrets`)
 - **Maximum Secret Size**: 1 MB per secret (configurable via `options.MaxSecretSize`)
 
 **Notes**:

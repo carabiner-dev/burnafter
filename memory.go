@@ -12,9 +12,13 @@ import (
 	"encoding/binary"
 	"encoding/hex"
 	"fmt"
+	"maps"
 	"math"
+	"slices"
 	"sync"
 	"time"
+
+	"github.com/chainguard-dev/clog"
 
 	"github.com/carabiner-dev/burnafter/secrets"
 )
@@ -35,6 +39,9 @@ type secretStore interface {
 	put(ctx context.Context, name string, s memSecret) error
 	get(ctx context.Context, name string) (memSecret, bool, error)
 	del(ctx context.Context, name string)
+	// forget removes the secrets of a client that is closing, which has no
+	// context to give and is not to be cut short.
+	forget(names []string)
 }
 
 // heapStore is an in-process, mutex-guarded map of encrypted secrets. It is the
@@ -67,6 +74,12 @@ func (h *heapStore) del(_ context.Context, name string) {
 	h.mu.Unlock()
 }
 
+func (h *heapStore) forget(names []string) {
+	for _, name := range names {
+		h.del(context.Background(), name)
+	}
+}
+
 // keyringStore stores the (already encrypted) secret in an OS secure store via a
 // secrets.Storage backend — on Linux this is the kernel keyring, so the bytes
 // live in kernel memory rather than the process heap.
@@ -75,13 +88,18 @@ func (h *heapStore) del(_ context.Context, name string) {
 // description of a key is readable in /proc/keys, so an entry is filed under a
 // salted hash of the secret's name: clients cannot overwrite each other's
 // secrets, and the names stay out of sight.
+//
+// The kernel allows a user little room for keys (20 KB and 200 keys by
+// default, unless it is root) and 32 KB for one. A secret it does not take
+// goes to overflow, in the process heap and encrypted all the same.
 type keyringStore struct {
-	storage secrets.Storage
-	salt    []byte
+	storage  secrets.Storage
+	salt     []byte
+	overflow *heapStore
 }
 
 func newKeyringStore(storage secrets.Storage) *keyringStore {
-	return &keyringStore{storage: storage, salt: randomBytes(sha256.Size)}
+	return &keyringStore{storage: storage, salt: randomBytes(sha256.Size), overflow: newHeapStore()}
 }
 
 // id is what a secret is filed under in the keyring.
@@ -92,10 +110,20 @@ func (k *keyringStore) id(name string) string {
 }
 
 func (k *keyringStore) put(ctx context.Context, name string, s memSecret) error {
-	return k.storage.Store(ctx, k.id(name), &secrets.Payload{EncryptedData: marshalMemSecret(s)})
+	if err := k.storage.Store(ctx, k.id(name), &secrets.Payload{EncryptedData: marshalMemSecret(s)}); err != nil {
+		clog.FromContext(ctx).Debugf("in-memory secrets: the keyring refused a secret, keeping it in the heap: %v", err)
+		// Whatever the keyring had under the name is not the secret any more.
+		_ = k.storage.Delete(ctx, k.id(name)) //nolint:errcheck // the overflow is read first
+		return k.overflow.put(ctx, name, s)
+	}
+	k.overflow.del(ctx, name)
+	return nil
 }
 
 func (k *keyringStore) get(ctx context.Context, name string) (memSecret, bool, error) {
+	if s, ok, err := k.overflow.get(ctx, name); ok || err != nil {
+		return s, ok, err
+	}
 	payload, err := k.storage.Get(ctx, k.id(name))
 	if err != nil {
 		// A retrieval failure (including "not found", which the kernel keyring
@@ -114,7 +142,14 @@ func (k *keyringStore) get(ctx context.Context, name string) (memSecret, bool, e
 }
 
 func (k *keyringStore) del(ctx context.Context, name string) {
+	k.overflow.del(ctx, name)
 	_ = k.storage.Delete(ctx, k.id(name)) //nolint:errcheck // best-effort
+}
+
+func (k *keyringStore) forget(names []string) {
+	for _, name := range names {
+		k.del(context.Background(), name)
+	}
 }
 
 // marshalMemSecret encodes [nonce | expiry | ciphertext] as opaque bytes for
@@ -181,21 +216,98 @@ func memAAD(name string, expiry int64) []byte {
 	return append(binary.BigEndian.AppendUint64(nil, uint64(expiry)), name...) //nolint:gosec // only the bits matter
 }
 
-// storeInMemory seals secret and writes it to the ephemeral backend.
+// memSweepInterval is how often the expired secrets are looked for.
+const memSweepInterval = time.Minute
+
+// memIndex is the expiry (unix seconds) of every secret a client holds in
+// memory, by name. Its lock is held for the whole of an operation, so the
+// index and the backend always agree.
+type memIndex struct {
+	mu     sync.Mutex
+	expiry map[string]int64
+	swept  time.Time
+}
+
+// sweepMemory removes the expired secrets, at most once per interval unless
+// forced. There is no goroutine to do it, so that a client that is never
+// closed leaks nothing: storing and reading do. The index must be locked.
+func (c *Client) sweepMemory(ctx context.Context, now time.Time, force bool) {
+	if !force && now.Sub(c.memIndex.swept) < memSweepInterval {
+		return
+	}
+	c.memIndex.swept = now
+	for name, expiry := range c.memIndex.expiry {
+		if now.Unix() > expiry {
+			c.dropFromMemory(ctx, name)
+		}
+	}
+}
+
+// dropFromMemory removes a secret from the backend and the index, which must
+// be locked.
+func (c *Client) dropFromMemory(ctx context.Context, name string) {
+	c.mem.del(ctx, name)
+	delete(c.memIndex.expiry, name)
+}
+
+// forgetMemory removes every secret.
+func (c *Client) forgetMemory() {
+	c.memIndex.mu.Lock()
+	defer c.memIndex.mu.Unlock()
+	c.mem.forget(slices.Collect(maps.Keys(c.memIndex.expiry)))
+	clear(c.memIndex.expiry)
+}
+
+// storeInMemory seals secret and writes it to the ephemeral backend, within
+// the client's limits: a secret over MaxSecretSize is refused, and so is one
+// more than MaxSecrets once the expired ones are gone. Storing under a name
+// already held replaces the secret. A limit of zero is no limit.
 func (c *Client) storeInMemory(ctx context.Context, name string, secret []byte, expiry time.Time) error {
+	if limit := c.options.MaxSecretSize; limit > 0 && int64(len(secret)) > limit {
+		return fmt.Errorf("secret size (%d bytes) exceeds maximum allowed size (%d bytes)", len(secret), limit)
+	}
+
+	c.memIndex.mu.Lock()
+	defer c.memIndex.mu.Unlock()
+	now := time.Now()
+	c.sweepMemory(ctx, now, false)
+	if _, held := c.memIndex.expiry[name]; !held && c.memoryFull() {
+		c.sweepMemory(ctx, now, true)
+		if c.memoryFull() {
+			return fmt.Errorf("maximum number of secrets (%d) reached", c.options.MaxSecrets)
+		}
+	}
+
 	// An expiry before 1970 is as past as any: the keyring blob holds no sign.
 	at := max(expiry.Unix(), 0)
 	nonce := randomBytes(gcmNonceSize)
-	return c.mem.put(ctx, name, memSecret{
+	if err := c.mem.put(ctx, name, memSecret{
 		nonce:      nonce,
 		ciphertext: c.memAEAD.Seal(nil, nonce, secret, memAAD(name, at)),
 		expiry:     at,
-	})
+	}); err != nil {
+		return err
+	}
+	if c.memIndex.expiry == nil {
+		c.memIndex.expiry = map[string]int64{}
+	}
+	c.memIndex.expiry[name] = at
+	return nil
+}
+
+// memoryFull says whether the client holds as many secrets as it may. The
+// index must be locked.
+func (c *Client) memoryFull() bool {
+	return c.options.MaxSecrets > 0 && len(c.memIndex.expiry) >= c.options.MaxSecrets
 }
 
 // getFromMemory reads, expiry-checks, and decrypts a secret from the ephemeral
 // backend.
 func (c *Client) getFromMemory(ctx context.Context, name string) ([]byte, error) {
+	c.memIndex.mu.Lock()
+	defer c.memIndex.mu.Unlock()
+	now := time.Now()
+	c.sweepMemory(ctx, now, false)
 	s, ok, err := c.mem.get(ctx, name)
 	if err != nil {
 		return nil, err
@@ -203,8 +315,8 @@ func (c *Client) getFromMemory(ctx context.Context, name string) ([]byte, error)
 	if !ok {
 		return nil, fmt.Errorf("secret not found")
 	}
-	if time.Now().Unix() > s.expiry {
-		c.mem.del(ctx, name)
+	if now.Unix() > s.expiry {
+		c.dropFromMemory(ctx, name)
 		return nil, fmt.Errorf("secret expired")
 	}
 	plaintext, err := c.memAEAD.Open(nil, s.nonce, s.ciphertext, memAAD(name, s.expiry))
@@ -216,5 +328,7 @@ func (c *Client) getFromMemory(ctx context.Context, name string) ([]byte, error)
 
 // deleteFromMemory removes a secret from the ephemeral backend.
 func (c *Client) deleteFromMemory(ctx context.Context, name string) {
-	c.mem.del(ctx, name)
+	c.memIndex.mu.Lock()
+	defer c.memIndex.mu.Unlock()
+	c.dropFromMemory(ctx, name)
 }

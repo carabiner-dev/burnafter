@@ -178,6 +178,12 @@ no server, no files.
 - In the Linux keyring, entries are filed under a salted hash of their name, so
   clients sharing a process do not collide and `/proc/keys` does not show the
   names
+- The kernel allows a user little room for keys (by default 20 KB and 200 keys,
+  unless it is root). Secrets it does not take are kept in the process heap,
+  encrypted the same way
+- `MaxSecrets` and `MaxSecretSize` apply, zero being no limit. Expired secrets
+  are removed once a minute while the client is being used, and closing it
+  removes them all
 - The key is in the memory of the process, as is every secret it reads: whoever
   can read that memory can read the secrets
 
