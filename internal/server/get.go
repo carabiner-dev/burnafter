@@ -5,48 +5,27 @@ package server
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"time"
 
 	"github.com/chainguard-dev/clog"
 
 	"github.com/carabiner-dev/burnafter/internal/common"
+	"github.com/carabiner-dev/burnafter/internal/ipc"
 )
 
-// Get implements the Get RPC by handling the full get lifecycle:
-// getting the client fingerprint, deriving the secret's encryption
-// key, decrpypting the secret and sending it back./
-func (s *Server) Get(ctx context.Context, req *common.GetRequest) (*common.GetResponse, error) {
-	s.updateActivity()
-
+// get returns a secret to the client whose binary has the hash, deriving the
+// secret's encryption key and decrypting it.
+func (s *Server) get(ctx context.Context, clientHash string, req *ipc.Request) (string, error) {
 	clog.FromContext(ctx).Debugf("Get request for secret: %s", req.Name)
-
-	// Get client PID and verify binary
-	authInfo, err := GetPeerAuthInfo(ctx)
-	if err != nil {
-		return &common.GetResponse{
-			Success: false,
-			Error:   fmt.Sprintf("failed to get client credentials: %v", err),
-		}, nil
-	}
-
-	_, clientHash, err := common.GetClientBinaryInfo(authInfo.PID)
-	if err != nil {
-		return &common.GetResponse{
-			Success: false,
-			Error:   fmt.Sprintf("failed to verify client binary: %v", err),
-		}, nil
-	}
 
 	// Retrieve the secret metadata
 	s.secretsMu.Lock()
 	metadata, exists := s.secrets[req.Name]
 	if !exists {
 		s.secretsMu.Unlock()
-		return &common.GetResponse{
-			Success: false,
-			Error:   "secret not found",
-		}, nil
+		return "", errors.New("secret not found")
 	}
 
 	now := time.Now()
@@ -57,10 +36,7 @@ func (s *Server) Get(ctx context.Context, req *common.GetRequest) (*common.GetRe
 		s.secretsMu.Unlock()
 		// Also delete from storage backend
 		_ = s.storage.Delete(ctx, req.Name) //nolint:errcheck
-		return &common.GetResponse{
-			Success: false,
-			Error:   "secret has expired due to inactivity",
-		}, nil
+		return "", errors.New("secret has expired due to inactivity")
 	}
 
 	// Check if secret has expired due to absolute expiration
@@ -69,10 +45,7 @@ func (s *Server) Get(ctx context.Context, req *common.GetRequest) (*common.GetRe
 		s.secretsMu.Unlock()
 		// Also delete from storage backend
 		_ = s.storage.Delete(ctx, req.Name) //nolint:errcheck
-		return &common.GetResponse{
-			Success: false,
-			Error:   "secret has expired (absolute deadline reached)",
-		}, nil
+		return "", errors.New("secret has expired (absolute deadline reached)")
 	}
 
 	// Update last accessed time
@@ -82,43 +55,28 @@ func (s *Server) Get(ctx context.Context, req *common.GetRequest) (*common.GetRe
 	// Retrieve the actual secret from storage backend
 	stored, err := s.storage.Get(ctx, req.Name)
 	if err != nil {
-		return &common.GetResponse{
-			Success: false,
-			Error:   fmt.Sprintf("failed to retrieve secret from storage: %v", err),
-		}, nil
+		return "", fmt.Errorf("failed to retrieve secret from storage: %w", err)
 	}
 
 	// Verify that client binary hash matches
 	if stored.ClientBinaryHash != clientHash {
-		return &common.GetResponse{
-			Success: false,
-			Error:   "client binary hash mismatch - unauthorized",
-		}, nil
+		return "", errors.New("client binary hash mismatch - unauthorized")
 	}
 
 	// Derive the key again
-	key, err := common.DeriveKey(clientHash, req.ClientNonce, s.sessionID, req.Name, stored.Salt)
+	key, err := common.DeriveKey(clientHash, req.Nonce, s.sessionID, req.Name, stored.Salt)
 	if err != nil {
-		return &common.GetResponse{
-			Success: false,
-			Error:   fmt.Sprintf("failed to derive key: %v", err),
-		}, nil
+		return "", fmt.Errorf("failed to derive key: %w", err)
 	}
 	defer common.ZeroBytes(key)
 
 	// Decrypt the secret
 	plaintext, err := common.Decrypt(stored.EncryptedData, key)
 	if err != nil {
-		return &common.GetResponse{
-			Success: false,
-			Error:   fmt.Sprintf("failed to decrypt secret: %v", err),
-		}, nil
+		return "", fmt.Errorf("failed to decrypt secret: %w", err)
 	}
 
 	clog.FromContext(ctx).Debugf("Retrieved secret '%s'", req.Name)
 
-	return &common.GetResponse{
-		Success: true,
-		Secret:  plaintext,
-	}, nil
+	return plaintext, nil
 }

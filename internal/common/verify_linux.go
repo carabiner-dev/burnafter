@@ -10,12 +10,16 @@ import (
 	"os"
 )
 
-// getBinaryPath gets the binary path for a process on Linux
-func getBinaryPath(pid int32) (string, error) {
-	exePath := fmt.Sprintf("/proc/%d/exe", pid)
-	binaryPath, err := os.Readlink(exePath)
-	if err != nil {
-		return "", err
-	}
-	return binaryPath, nil
+// openBinary opens the binary a process runs.
+//
+// What the exe link reads as is never used: it is the path the binary had,
+// where there may be another file by now, and " (deleted)" is added to it when
+// the binary was removed. Opening the link gives the file being run.
+func openBinary(pid int32) (*os.File, error) {
+	return os.Open(fmt.Sprintf("/proc/%d/exe", pid))
+}
+
+// openCurrentBinary opens the binary of this process.
+func openCurrentBinary() (*os.File, error) {
+	return os.Open("/proc/self/exe")
 }

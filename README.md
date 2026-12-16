@@ -7,8 +7,8 @@ An ephemeral secret storage library and command line utility with binary verific
 ## Overview
 
 `burnafter` is a Go utility and library that provides
-**time-limited, in-memory secret storage** with strong binary authentication and
-persistence in the system keyring.
+**time-limited secret storage** with binary authentication. It keeps secrets in
+the most secure place it can use, starting with the Linux kernel keyring.
 
 It's designed for scenarios where you need to store sensitive data temporarily
 (like API keys, tokens, or passwords) that survives across command invocations
@@ -21,7 +21,7 @@ and want to ensure only a specific application binary can access it.
 - **Binary Verification**: Only the exact binary that stored a secret can retrieve it (via SHA256 hash verification)
 - **Time-Limited**: Secrets expire based on inactivity timeout or at an absolute deadline
 - **Process Isolation**: Uses server session IDs to prevent replaying older keys on server restarts
-- **On-Demand Key Derivation**: Encryption keys derived when needed, never stored in memory
+- **On-Demand Key Derivation**: In the server and file modes encryption keys are derived when needed, never stored in memory. In-memory mode uses a random key that lives and dies with the client
 - **Encrypted at Rest**: Secrets encrypted in memory using AES-256-GCM
 - **Automatic Cleanup**: Server shuts down after inactivity period or secret expiration
 - **No Persistency**: Client binary updates invalidate access (by design)
@@ -30,6 +30,8 @@ and want to ensure only a specific application binary can access it.
 
 ## Security Model
 
+[What to Expect from Burnafter](docs/expectations.md) explains where secrets go,
+what each place protects them from and how to know, or choose, which one is used.
 For a complete overview of the security model, see the
 [Security and Architecture](docs/security.md) document.
 
@@ -53,7 +55,7 @@ graph TD
       Secrets["Secrets<br/>(Encrypted)"]
     end
 
-    Client -->|Unix Socket + gRPC| daemon
+    Client -->|Unix Socket| daemon
     daemon --> keyring
 
     style Client fill:#e1f5ff,stroke:#01579b,stroke-width:2px
@@ -70,7 +72,7 @@ graph TD
    ```go
    key = HKDF(
        client_binary_hash +
-       compile_time_nonce +
+       client_nonce +
        server_session_id +
        secret_name,
        random_salt
@@ -81,11 +83,11 @@ graph TD
    - Secrets are encrypted with a derived key
    - Keys are never stored (derived on-demand)
    - Server session ID lost on restart (makes secrets unrecoverable)
-   - Secrets are kept in the system keyring, or in memory only if keyring not avilable (see fallback mechanism)
+   - Secrets are kept in the kernel keyring, or in the server's memory if it does not take them
 
 4. **Access Control**:
-   - Server verifies client binary hash matches the expected client digest
-   - Server checks client-defined nonce matches
+   - Server verifies client binary hash matches that of the client that stored the secret
+   - With another client nonce the secret does not decrypt
    - Secrets expire based on TTL or on inactivity threshold
 
 ### Threat Model
@@ -96,15 +98,16 @@ other protection mechhanisms.
 
 #### Protects Against
 
-- Accidental secret leakage to logs/files
-- Other programs accessing secrets
+- Secrets left in configuration files
+- Other users accessing secrets
+- Other programs of yours that take the secrets they find
 - Long lived secrets persisting in the filesystem
-- Key exposure
 
 #### Does NOT Protect Against
 
-- Debuggers attached to server process
+- Debuggers attached to the client program (the server does not let them attach)
 - Root/admin users attaching to server process
+- Programs of yours made to get the secrets of another (see [what it does not do](docs/expectations.md#what-it-does-not-do))
 
 ## Usage
 
@@ -114,11 +117,17 @@ utility that can be used to store secrets from shell scripts, etc.
 ### Basic Commands
 
 ```bash
-# Store a secret (with 2-hour TTL)
-burnafter store api-key "my-secret-token" 7200
+# Store a secret: it asks for it and does not show what you type
+burnafter store api-key
+
+# Store what another program prints (with 2-hour TTL)
+pass show api-key | burnafter store api-key - 7200
 
 # Retrieve a secret
 burnafter get api-key
+
+# Remove a secret before it expires
+burnafter delete api-key
 
 # Check if the server is running
 burnafter ping
@@ -144,10 +153,10 @@ a more in depth guide.
 
 ```bash
 # Store for 4 hours (default)
-burnafter store github-token "ghp_xxxxxxxxxxxx"
+gh auth token | burnafter store github-token
 
 # Store for 1 hour (3600 seconds)
-burnafter store github-token "ghp_xxxxxxxxxxxx" 3600
+gh auth token | burnafter store github-token - 3600
 ```
 
 #### Use in Scripts
@@ -159,7 +168,7 @@ free to suggest features to improve it.
 #!/bin/bash
 
 # Secrets can be stored on first run:
-burnafter store db-password "$(pass show prod/db)"
+pass show prod/db | burnafter store db-password
 
 # Retrieve secret in a script
 DB_PASS=$(burnafter get db-password)
@@ -169,18 +178,21 @@ mysql -u user -p"$DB_PASS" mydatabase
 #### Storage modes
 
 A client stores secrets in one of three backends; the API (`Store`/`Get`/`Delete`)
-is identical across all of them:
+is the same across all of them:
 
-- **Server (default for `cmd/burnafter`)** — the embedded daemon backed by the
-  system keyring (Linux kernel keyring) or macOS Keychain. Shared across processes
-  on the same host. **Opt-in** (see below).
+- **Server (default for `cmd/burnafter`)** — the embedded daemon, backed by the
+  Linux kernel keyring or else by its own memory. Shared across the processes of
+  a user that run the same binary. **Opt-in** (see below).
 - **Encrypted file fallback** (`options.NoServer`) — secrets are AES-256-GCM
-  encrypted to per-key files under the OS temp dir. Per-process, no daemon.
+  encrypted to per-key files in a private directory: in the user's runtime
+  directory, which is in memory, or else in the OS temp dir. No daemon.
 - **In-memory** (`options.InMemory`) — secrets are AES-256-GCM encrypted and held
   only in process memory: no daemon, no files, gone on restart. Ideal for a
   long-lived daemon that just needs an ephemeral secure cache. It prefers the
   kernel keyring (kernel memory) where available and otherwise uses an encrypted
-  heap map.
+  heap map. The key is random, made for each client and never leaves it, so two
+  clients never read each other's secrets. Recent Linux kernels keep it where
+  nobody reading the memory of the process finds it.
 
 ##### The embedded server is opt-in
 
@@ -192,7 +204,9 @@ only use the file or in-memory modes never import that package, so the linker
 leaves the embedded binary out of their build entirely.
 
 With no launcher configured, a client that isn't in `NoServer`/`InMemory` mode
-degrades to the encrypted file fallback instead of starting a server.
+degrades to the encrypted file fallback instead of starting a server. Ask
+`client.Storage()` which one is used, or set `NoFallbackMode` to have `Connect`
+fail instead.
 
 #### Library Integration
 
@@ -284,7 +298,7 @@ err := client.Store(ctx, "temp-token", "secret",
 
 Burnafter enforces limits to prevent resource exhaustion:
 
-- **Maximum Secrets**: 100 secrets per server instance (configurable via `options.MaxSecrets`)
+- **Maximum Secrets**: 100 secrets per server instance or in-memory client (configurable via `options.MaxSecrets`)
 - **Maximum Secret Size**: 1 MB per secret (configurable via `options.MaxSecretSize`)
 
 **Notes**:
@@ -300,7 +314,7 @@ When server mode is enabled (`WithServerLauncher(embedded.Launch)`):
 1. **Auto-Start**: Client automatically starts the server if it's not running
 2. **Daemon Mode**: Server detaches and runs in background
 3. **Automatic Shutdown**: Server shuts down automatically when:
-   - No activity is detected for 10 minutes (inactivity timeout), OR
+   - No activity is detected for as long as `options.InactivityTimeout` (not set by default), OR
    - All secrets have expired or have been deleted (no secrets remaining)
 4. **Cleanup**: Expired secrets removed every minute
 5. **Unix Socket**: Listens on auto-generated hash-based path or custom path
@@ -310,19 +324,12 @@ When server mode is enabled (`WithServerLauncher(embedded.Launch)`):
 ### Requirements
 
 - Go (the version pinned in [`.go-version`](.go-version), currently 1.26.4)
-- protoc (for regenerating proto files)
 - Linux/MacOs (for `SO_PEERCRED` support)
 
 ### Build
 
 ```bash
 go build -o burnafter ./cmd/burnafter
-```
-
-### Generate Protobuf Code
-
-```bash
-./generate.sh
 ```
 
 ## Contributing

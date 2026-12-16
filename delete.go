@@ -6,10 +6,13 @@ package burnafter
 import (
 	"context"
 	"fmt"
+	"time"
+
+	"github.com/carabiner-dev/burnafter/internal/ipc"
 )
 
-// Delete removes a secret from fallback encrypted file storage
-// Note: Delete is only supported in fallback mode currently
+// Delete removes a secret before it expires. In the server and file modes it
+// fails if there is none with the name.
 func (c *Client) Delete(ctx context.Context, name string) error {
 	// In-memory mode removes from the ephemeral backend.
 	if c.useMemory() {
@@ -30,6 +33,13 @@ func (c *Client) Delete(ctx context.Context, name string) error {
 		return nil
 	}
 
-	// Server mode - Delete not yet implemented in server
-	return fmt.Errorf("delete is only supported in fallback mode")
+	// Server mode
+	if _, err := c.call(ctx, 5*time.Second, &ipc.Request{
+		Op:    ipc.OpDelete,
+		Name:  name,
+		Nonce: c.options.Nonce,
+	}); err != nil {
+		return fmt.Errorf("deleting secret: %w", err)
+	}
+	return nil
 }

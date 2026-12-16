@@ -7,9 +7,29 @@ package common
 
 import (
 	"fmt"
+	"os"
 	"syscall"
 	"unsafe"
 )
+
+// openBinary opens the binary a process runs, by its path: macOS has no way to
+// open it by the process, so a binary that was replaced is not told apart.
+func openBinary(pid int32) (*os.File, error) {
+	path, err := getBinaryPath(pid)
+	if err != nil {
+		return nil, err
+	}
+	return os.Open(path)
+}
+
+// openCurrentBinary opens the binary of this process.
+func openCurrentBinary() (*os.File, error) {
+	path, err := os.Executable()
+	if err != nil {
+		return nil, err
+	}
+	return os.Open(path)
+}
 
 // getBinaryPath gets the binary path for a process on macOS
 func getBinaryPath(pid int32) (string, error) {

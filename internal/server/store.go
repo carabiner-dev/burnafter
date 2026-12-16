@@ -11,36 +11,15 @@ import (
 	"github.com/chainguard-dev/clog"
 
 	"github.com/carabiner-dev/burnafter/internal/common"
+	"github.com/carabiner-dev/burnafter/internal/ipc"
 	"github.com/carabiner-dev/burnafter/secrets"
 )
 
-// Store implements the Store RPC. Takes a storage request to save aaa secret
-// in the server's secret map. It handles getting the client finger print,
+// store saves a secret for the client whose binary has the hash. It handles
 // deriving the key, encrypting the secret and storing it along with the
-// required metadaata.
-func (s *Server) Store(ctx context.Context, req *common.StoreRequest) (*common.StoreResponse, error) {
-	s.updateActivity()
-
+// required metadata.
+func (s *Server) store(ctx context.Context, clientHash string, req *ipc.Request) error {
 	clog.FromContext(ctx).Debugf("Store request for secret: %s", req.Name)
-
-	// Get client PID and verify binary
-	authInfo, err := GetPeerAuthInfo(ctx)
-	if err != nil {
-		return &common.StoreResponse{
-			Success: false,
-			Error:   fmt.Sprintf("failed to get client credentials: %v", err),
-		}, nil
-	}
-
-	// Read the client binary information. This includes the hash which will
-	// be used to derive the encryption key.
-	_, clientHash, err := common.GetClientBinaryInfo(authInfo.PID)
-	if err != nil {
-		return &common.StoreResponse{
-			Success: false,
-			Error:   fmt.Sprintf("failed to verify client binary: %v", err),
-		}, nil
-	}
 
 	// Debug the hash value
 	clog.FromContext(ctx).Debugf("Client binary hash: %s", clientHash)
@@ -48,10 +27,7 @@ func (s *Server) Store(ctx context.Context, req *common.StoreRequest) (*common.S
 	// Check secret size limit
 	secretSize := int64(len(req.Secret))
 	if secretSize > s.options.MaxSecretSize {
-		return &common.StoreResponse{
-			Success: false,
-			Error:   fmt.Sprintf("secret size (%d bytes) exceeds maximum allowed size (%d bytes)", secretSize, s.options.MaxSecretSize),
-		}, nil
+		return fmt.Errorf("secret size (%d bytes) exceeds maximum allowed size (%d bytes)", secretSize, s.options.MaxSecretSize)
 	}
 
 	// Check maximum number of secrets limit (only if storing a new secret)
@@ -61,29 +37,20 @@ func (s *Server) Store(ctx context.Context, req *common.StoreRequest) (*common.S
 	s.secretsMu.RUnlock()
 
 	if !exists && currentCount >= s.options.MaxSecrets {
-		return &common.StoreResponse{
-			Success: false,
-			Error:   fmt.Sprintf("maximum number of secrets (%d) reached", s.options.MaxSecrets),
-		}, nil
+		return fmt.Errorf("maximum number of secrets (%d) reached", s.options.MaxSecrets)
 	}
 
 	// Generate salt for this secret
 	salt, err := common.GenerateSalt()
 	if err != nil {
-		return &common.StoreResponse{
-			Success: false,
-			Error:   fmt.Sprintf("failed to generate salt: %v", err),
-		}, nil
+		return fmt.Errorf("failed to generate salt: %w", err)
 	}
 
 	// Derive the encryption key from the client hash, the client nonce, our
 	// session ID and the secret name (plus the salt)
-	key, err := common.DeriveKey(clientHash, req.ClientNonce, s.sessionID, req.Name, salt)
+	key, err := common.DeriveKey(clientHash, req.Nonce, s.sessionID, req.Name, salt)
 	if err != nil {
-		return &common.StoreResponse{
-			Success: false,
-			Error:   fmt.Sprintf("failed to derive key: %v", err),
-		}, nil
+		return fmt.Errorf("failed to derive key: %w", err)
 	}
 	// Wipe out the key from memory when we are done
 	defer common.ZeroBytes(key)
@@ -91,22 +58,19 @@ func (s *Server) Store(ctx context.Context, req *common.StoreRequest) (*common.S
 	// Encrypt the secret
 	encrypted, err := common.Encrypt(req.Secret, key)
 	if err != nil {
-		return &common.StoreResponse{
-			Success: false,
-			Error:   fmt.Sprintf("failed to encrypt secret: %v", err),
-		}, nil
+		return fmt.Errorf("failed to encrypt secret: %w", err)
 	}
 
 	// Calculate inactivity TTL
-	ttl := time.Duration(req.TtlSeconds) * time.Second
+	ttl := time.Duration(req.TTLSeconds) * time.Second
 	if ttl == 0 {
 		ttl = s.options.DefaultTTL
 	}
 
 	// Calculate optional absolute expiration
 	var absoluteExpiresAt *time.Time
-	if req.AbsoluteExpirationSeconds > 0 {
-		t := time.Now().Add(time.Duration(req.AbsoluteExpirationSeconds) * time.Second)
+	if req.ExpiresAt > 0 {
+		t := time.Unix(req.ExpiresAt, 0)
 		absoluteExpiresAt = &t
 	}
 
@@ -119,10 +83,7 @@ func (s *Server) Store(ctx context.Context, req *common.StoreRequest) (*common.S
 
 	// Store the encrypted secret in the storage backend
 	if err := s.storage.Store(ctx, req.Name, stored); err != nil {
-		return &common.StoreResponse{
-			Success: false,
-			Error:   fmt.Sprintf("failed to store secret in backend: %v", err),
-		}, nil
+		return fmt.Errorf("failed to store secret in backend: %w", err)
 	}
 
 	// Store only metadata in server memory for lifecycle management
@@ -144,5 +105,5 @@ func (s *Server) Store(ctx context.Context, req *common.StoreRequest) (*common.S
 			req.Name, ttl)
 	}
 
-	return &common.StoreResponse{Success: true}, nil
+	return nil
 }

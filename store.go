@@ -8,7 +8,7 @@ import (
 	"fmt"
 	"time"
 
-	pb "github.com/carabiner-dev/burnafter/internal/common"
+	"github.com/carabiner-dev/burnafter/internal/ipc"
 	"github.com/carabiner-dev/burnafter/options"
 )
 
@@ -53,26 +53,15 @@ func (c *Client) Store(ctx context.Context, name, secret string, funcs ...option
 	}
 
 	// Server mode
-	if c.client == nil {
-		return fmt.Errorf("not connected to server")
-	}
-
-	ctx, cancel := context.WithTimeout(ctx, 5*time.Second)
-	defer cancel()
-
-	resp, err := c.client.Store(ctx, &pb.StoreRequest{
-		Name:                      name,
-		Secret:                    secret,
-		TtlSeconds:                opts.TtlSeconds,
-		ClientNonce:               c.options.Nonce,
-		AbsoluteExpirationSeconds: opts.AbsoluteExpirationSeconds,
-	})
-	if err != nil {
+	if _, err := c.call(ctx, 5*time.Second, &ipc.Request{
+		Op:         ipc.OpStore,
+		Name:       name,
+		Nonce:      c.options.Nonce,
+		Secret:     secret,
+		TTLSeconds: opts.TtlSeconds,
+		ExpiresAt:  opts.AbsoluteExpirationSeconds,
+	}); err != nil {
 		return fmt.Errorf("failed to store secret: %w", err)
-	}
-
-	if !resp.Success {
-		return fmt.Errorf("server error: %s", resp.Error)
 	}
 
 	return nil

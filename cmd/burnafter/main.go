@@ -10,6 +10,7 @@ import (
 	"log"
 	"os"
 	"strconv"
+	"time"
 
 	"github.com/carabiner-dev/burnafter"
 	"github.com/carabiner-dev/burnafter/embedded"
@@ -19,34 +20,45 @@ import (
 const usage = `burnafter - Ephemeral secret storage with binary verification
 
 Usage:
-  burnafter store <name> <secret> [ttl_seconds] [absolute_expiration_secs]  Store a secret
+  burnafter store <name> [secret|-] [ttl_seconds] [absolute_expiration_secs]
+                                                                            Store a secret
   burnafter get <name>                                                      Retrieve a secret
+  burnafter delete <name>                                                   Remove a secret before it expires
   burnafter ping                                                            Check if server is running
   
 Options:
-  -socket string    Socket path (defaults to random tmp path)
+  -socket string    Socket path (defaults to one in a private directory)
   -debug            Enable debug output
+
+Giving the secret:
+  With no secret, or with a dash in its place, it is read from the standard
+  input, less the end of its last line. In a terminal it is asked for and not
+  shown. Prefer this: what is in the arguments goes to the history of the shell
+  and other users may see it in the list of processes.
 
 Secret Expiration:
   Secrets expire when EITHER condition is met:
   1. Inactivity timeout: Not accessed for ttl_seconds (resets on each read)
   2. Absolute deadline: absolute_expiration_secs elapsed since storage (optional)
 
-Secrets are zero-wiped after expiring. Once a server is no longer guarding any
+Secrets are removed after expiring. Once a server is no longer guarding any
 secrets, it shuts down.
 
 Examples:
-  # Store with inactivity timeout only (default: 4 hours)
-  burnafter store api-key "my-secret-key"
+  # Ask for the secret and store it with inactivity timeout only (default: 4 hours)
+  burnafter store api-key
 
-  # Store with 1 hour inactivity timeout
-  burnafter store api-key "my-secret-key" 3600
+  # Store what another program prints, with 1 hour inactivity timeout
+  pass show api-key | burnafter store api-key - 3600
 
   # Store with 1 hour inactivity timeout AND 8 hour absolute deadline
-  burnafter store api-key "my-secret-key" 3600 28800
+  burnafter store api-key - 3600 28800 < api-key.txt
 
   # Retrieve a secret (resets inactivity timer)
   burnafter get api-key
+
+  # Remove a secret before it expires
+  burnafter delete api-key
 
   # Check server status
   burnafter ping
@@ -89,6 +101,8 @@ func main() {
 		err = runStore(context.Background(), clientOpts, args[1:])
 	case "get":
 		err = runGet(context.Background(), clientOpts, args[1:])
+	case "delete":
+		err = runDelete(context.Background(), clientOpts, args[1:])
 	case "ping":
 		err = runPing(context.Background(), clientOpts)
 	default:
@@ -103,12 +117,11 @@ func main() {
 }
 
 func runStore(ctx context.Context, opts *options.Client, args []string) error {
-	if len(args) < 2 {
-		return fmt.Errorf("usage: burnafter store <name> <secret> [ttl_seconds] [absolute_expiration_seconds]")
+	if len(args) < 1 {
+		return fmt.Errorf("usage: burnafter store <name> [secret|-] [ttl_seconds] [absolute_expiration_seconds]")
 	}
 
 	name := args[0]
-	secret := args[1]
 	ttl := int64(0)                // Use default TTL
 	absoluteExpiration := int64(0) // No absolute expiration by default
 
@@ -125,6 +138,24 @@ func runStore(ctx context.Context, opts *options.Client, args []string) error {
 		absoluteExpiration, err = strconv.ParseInt(args[3], 10, 64)
 		if err != nil {
 			return fmt.Errorf("invalid absolute expiration: %w", err)
+		}
+		if absoluteExpiration < 0 {
+			return fmt.Errorf("invalid absolute expiration: %d is in the past", absoluteExpiration)
+		}
+		// Here it is given from now, and the library takes a date.
+		if absoluteExpiration > 0 {
+			absoluteExpiration += time.Now().Unix()
+		}
+	}
+
+	// Without a secret in the arguments, or with a dash in its place, read it
+	var secret string
+	if len(args) >= 2 && args[1] != "-" {
+		secret = args[1]
+	} else {
+		var err error
+		if secret, err = readSecret(os.Stdin, os.Stderr, name, opts.MaxSecretSize); err != nil {
+			return err
 		}
 	}
 
@@ -143,6 +174,9 @@ func runStore(ctx context.Context, opts *options.Client, args []string) error {
 		return fmt.Errorf("failed to store secret: %w", err)
 	}
 
+	if reason := c.FallbackReason(); reason != nil {
+		fmt.Fprintf(os.Stderr, "Warning: the server cannot be used, the secret is in an encrypted file: %v\n", reason)
+	}
 	fmt.Printf("Secret %q stored successfully\n", name)
 	return nil
 }
@@ -167,6 +201,27 @@ func runGet(ctx context.Context, opts *options.Client, args []string) error {
 
 	// Output only the secret value (for easy piping)
 	fmt.Println(secret)
+	return nil
+}
+
+func runDelete(ctx context.Context, opts *options.Client, args []string) error {
+	if len(args) < 1 {
+		return fmt.Errorf("usage: burnafter delete <name>")
+	}
+
+	name := args[0]
+
+	c := burnafter.NewClient(opts, burnafter.WithServerLauncher(embedded.Launch))
+	if err := c.Connect(ctx); err != nil {
+		return fmt.Errorf("failed to connect: %w", err)
+	}
+	defer c.Close() //nolint:errcheck
+
+	if err := c.Delete(ctx, name); err != nil {
+		return fmt.Errorf("failed to delete secret: %w", err)
+	}
+
+	fmt.Printf("Secret %q deleted\n", name)
 	return nil
 }
 

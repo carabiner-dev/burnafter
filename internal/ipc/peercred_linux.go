@@ -4,7 +4,7 @@
 //go:build linux
 // +build linux
 
-package server
+package ipc
 
 import (
 	"fmt"
@@ -13,9 +13,9 @@ import (
 	"syscall"
 )
 
-// GetPeerCredentials extracts PID, UID, and GID from the Unix socket connection
-// coming in from the client.
-func GetPeerCredentials(conn *net.UnixConn) (pid int32, uid, gid uint32, err error) {
+// peerCredentials extracts PID, UID, and GID from the Unix socket connection
+// to its other end.
+func peerCredentials(conn *net.UnixConn) (pid int32, uid, gid uint32, err error) {
 	// Get the underlying file descriptor of the incoming
 	// connection.
 	rawConn, err := conn.SyscallConn()
