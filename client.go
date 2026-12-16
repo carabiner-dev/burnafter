@@ -5,6 +5,7 @@ package burnafter
 
 import (
 	"context"
+	"crypto/cipher"
 	"errors"
 	"fmt"
 	"net"
@@ -57,12 +58,17 @@ type Client struct {
 	// secure store (kernel keyring) when available, otherwise an in-process map.
 	// Defaults to the heap store and may be upgraded to the keyring in Connect.
 	mem secretStore
+
+	// memAEAD encrypts what mem holds, with a random key made for this client
+	// and kept nowhere else (see newMemAEAD). Only set in in-memory mode.
+	memAEAD cipher.AEAD
 }
 
 // NewClient creates a new client instance.
 func NewClient(opts *options.Client, clientOpts ...Option) *Client {
-	// If no socket path is specified, generate one based on the client binary hash
-	if opts.SocketPath == "" {
+	// If no socket path is specified, generate one based on the client binary
+	// hash. In-memory mode has no socket and never reads the binary.
+	if opts.SocketPath == "" && !opts.InMemory {
 		opts.SocketPath = generateSocketPath()
 	}
 
@@ -71,6 +77,9 @@ func NewClient(opts *options.Client, clientOpts ...Option) *Client {
 		// Default ephemeral backend; Connect upgrades to the keyring when the
 		// platform supports it.
 		mem: newHeapStore(),
+	}
+	if opts.InMemory {
+		c.memAEAD = newMemAEAD()
 	}
 	for _, o := range clientOpts {
 		o(c)
@@ -104,7 +113,7 @@ func (c *Client) Connect(ctx context.Context) error {
 	// keyctl, or a non-Linux host where the keyring isn't ephemeral.
 	if c.options.InMemory {
 		if ks, err := isecrets.NewKeyringStorage(ctx); err == nil {
-			c.mem = &keyringStore{storage: ks}
+			c.mem = newKeyringStore(ks)
 			clog.FromContext(ctx).Debug("in-memory secrets: using OS kernel keyring")
 		} else {
 			clog.FromContext(ctx).Debugf("in-memory secrets: keyring unavailable, using encrypted heap: %v", err)

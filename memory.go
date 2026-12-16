@@ -5,7 +5,12 @@ package burnafter
 
 import (
 	"context"
+	"crypto/cipher"
+	"crypto/hmac"
+	"crypto/rand"
+	"crypto/sha256"
 	"encoding/binary"
+	"encoding/hex"
 	"fmt"
 	"math"
 	"sync"
@@ -15,8 +20,8 @@ import (
 )
 
 // memSecret is an encrypted secret held in an ephemeral backend. The plaintext
-// is never stored: it is sealed with the same per-secret AES-256-GCM key used by
-// the file fallback, so neither the keyring payload nor the heap map exposes it.
+// is never stored: it is sealed with the client's random AES-256-GCM key, so
+// neither the keyring payload nor the heap map exposes it.
 type memSecret struct {
 	nonce      []byte
 	ciphertext []byte
@@ -65,16 +70,33 @@ func (h *heapStore) del(_ context.Context, name string) {
 // keyringStore stores the (already encrypted) secret in an OS secure store via a
 // secrets.Storage backend — on Linux this is the kernel keyring, so the bytes
 // live in kernel memory rather than the process heap.
+//
+// The process keyring is shared by every client in the process and the
+// description of a key is readable in /proc/keys, so an entry is filed under a
+// salted hash of the secret's name: clients cannot overwrite each other's
+// secrets, and the names stay out of sight.
 type keyringStore struct {
 	storage secrets.Storage
+	salt    []byte
+}
+
+func newKeyringStore(storage secrets.Storage) *keyringStore {
+	return &keyringStore{storage: storage, salt: randomBytes(sha256.Size)}
+}
+
+// id is what a secret is filed under in the keyring.
+func (k *keyringStore) id(name string) string {
+	mac := hmac.New(sha256.New, k.salt)
+	mac.Write([]byte(name))
+	return "burnafter:" + hex.EncodeToString(mac.Sum(nil))
 }
 
 func (k *keyringStore) put(ctx context.Context, name string, s memSecret) error {
-	return k.storage.Store(ctx, name, &secrets.Payload{EncryptedData: marshalMemSecret(s)})
+	return k.storage.Store(ctx, k.id(name), &secrets.Payload{EncryptedData: marshalMemSecret(s)})
 }
 
 func (k *keyringStore) get(ctx context.Context, name string) (memSecret, bool, error) {
-	payload, err := k.storage.Get(ctx, name)
+	payload, err := k.storage.Get(ctx, k.id(name))
 	if err != nil {
 		// A retrieval failure (including "not found", which the kernel keyring
 		// reports as an error) is surfaced to the caller, which treats it as a
@@ -92,7 +114,7 @@ func (k *keyringStore) get(ctx context.Context, name string) (memSecret, bool, e
 }
 
 func (k *keyringStore) del(ctx context.Context, name string) {
-	_ = k.storage.Delete(ctx, name) //nolint:errcheck // best-effort
+	_ = k.storage.Delete(ctx, k.id(name)) //nolint:errcheck // best-effort
 }
 
 // marshalMemSecret encodes [nonce | expiry | ciphertext] as opaque bytes for
@@ -127,13 +149,48 @@ func unmarshalMemSecret(b []byte) (memSecret, error) {
 // useMemory reports whether the client stores secrets only ephemerally.
 func (c *Client) useMemory() bool { return c.options.InMemory }
 
+// randomBytes returns n bytes from the system's secure random source. It
+// cannot fail: crypto/rand ends the program when the system has none to give.
+func randomBytes(n int) []byte {
+	b := make([]byte, n)
+	_, _ = rand.Read(b)
+	return b
+}
+
+// newMemAEAD returns the cipher of an in-memory client, over a key drawn at
+// random and held only by the cipher.
+//
+// The other modes derive a key for every operation because the key has to be
+// found again by another process. In memory nothing outlives the client, so
+// there is nothing to find again: a random key cannot be worked out from the
+// binary, the nonce and the name, which are no secrets, and it spares each
+// read hashing the binary and stretching the result.
+func newMemAEAD() cipher.AEAD {
+	gcm, err := newGCM(randomBytes(aesKeySize))
+	if err != nil {
+		// AES takes any key of this size and GCM any AES cipher.
+		panic(fmt.Sprintf("burnafter: creating the in-memory cipher: %v", err))
+	}
+	return gcm
+}
+
+// memAAD is what a sealed secret is bound to besides the key: its name and
+// its expiry. All the secrets of a client share one key, so without it an
+// entry could be passed off as another or have its expiry pushed back.
+func memAAD(name string, expiry int64) []byte {
+	return append(binary.BigEndian.AppendUint64(nil, uint64(expiry)), name...) //nolint:gosec // only the bits matter
+}
+
 // storeInMemory seals secret and writes it to the ephemeral backend.
 func (c *Client) storeInMemory(ctx context.Context, name string, secret []byte, expiry time.Time) error {
-	nonce, ciphertext, err := c.seal(name, secret)
-	if err != nil {
-		return err
-	}
-	return c.mem.put(ctx, name, memSecret{nonce: nonce, ciphertext: ciphertext, expiry: expiry.Unix()})
+	// An expiry before 1970 is as past as any: the keyring blob holds no sign.
+	at := max(expiry.Unix(), 0)
+	nonce := randomBytes(gcmNonceSize)
+	return c.mem.put(ctx, name, memSecret{
+		nonce:      nonce,
+		ciphertext: c.memAEAD.Seal(nil, nonce, secret, memAAD(name, at)),
+		expiry:     at,
+	})
 }
 
 // getFromMemory reads, expiry-checks, and decrypts a secret from the ephemeral
@@ -150,7 +207,11 @@ func (c *Client) getFromMemory(ctx context.Context, name string) ([]byte, error)
 		c.mem.del(ctx, name)
 		return nil, fmt.Errorf("secret expired")
 	}
-	return c.open(name, s.nonce, s.ciphertext)
+	plaintext, err := c.memAEAD.Open(nil, s.nonce, s.ciphertext, memAAD(name, s.expiry))
+	if err != nil {
+		return nil, fmt.Errorf("failed to decrypt: %w", err)
+	}
+	return plaintext, nil
 }
 
 // deleteFromMemory removes a secret from the ephemeral backend.

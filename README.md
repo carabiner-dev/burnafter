@@ -21,7 +21,7 @@ and want to ensure only a specific application binary can access it.
 - **Binary Verification**: Only the exact binary that stored a secret can retrieve it (via SHA256 hash verification)
 - **Time-Limited**: Secrets expire based on inactivity timeout or at an absolute deadline
 - **Process Isolation**: Uses server session IDs to prevent replaying older keys on server restarts
-- **On-Demand Key Derivation**: Encryption keys derived when needed, never stored in memory
+- **On-Demand Key Derivation**: In the server and file modes encryption keys are derived when needed, never stored in memory. In-memory mode uses a random key that lives and dies with the client
 - **Encrypted at Rest**: Secrets encrypted in memory using AES-256-GCM
 - **Automatic Cleanup**: Server shuts down after inactivity period or secret expiration
 - **No Persistency**: Client binary updates invalidate access (by design)
@@ -180,7 +180,8 @@ is identical across all of them:
   only in process memory: no daemon, no files, gone on restart. Ideal for a
   long-lived daemon that just needs an ephemeral secure cache. It prefers the
   kernel keyring (kernel memory) where available and otherwise uses an encrypted
-  heap map.
+  heap map. The key is random, made for each client and never leaves it, so two
+  clients never read each other's secrets.
 
 ##### The embedded server is opt-in
 

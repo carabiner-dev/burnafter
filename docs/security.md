@@ -164,6 +164,23 @@ Key = PBKDF2-SHA256(
 - Expired files automatically deleted
 - Background cleanup runs on each Store/Get/Delete
 
+### In-Memory Mode Security
+
+In-memory mode (`options.InMemory`) keeps secrets for the life of one client:
+no server, no files.
+
+- Algorithm: AES-256-GCM with a random nonce per secret
+- Key: 32 random bytes drawn when the client is created, held only by that
+  client. It is not derived from the binary, the client nonce or the name,
+  which anyone who can read the binary knows
+- The name and the expiry of a secret are authenticated with it: an entry
+  cannot be passed off as another or have its expiry changed
+- In the Linux keyring, entries are filed under a salted hash of their name, so
+  clients sharing a process do not collide and `/proc/keys` does not show the
+  names
+- The key is in the memory of the process, as is every secret it reads: whoever
+  can read that memory can read the secrets
+
 ### Security Comparison
 
 | Feature | Server Mode | Fallback Mode |
@@ -191,7 +208,7 @@ Key = PBKDF2-SHA256(
    - Fallback mode: Can read encrypted files (but need key)
    - Both modes: Still requires key derivation (nonce + binary hash)
 
-3. **Key Derivation**: Encryption keys never stored; derived on-demand from:
+3. **Key Derivation**: In the server and fallback modes encryption keys are never stored; derived on-demand from:
    - Client nonce (compile-time constant)
    - Binary SHA256 hash
    - Secret name

@@ -123,7 +123,8 @@ func TestMarshalMemSecret_RoundTrip(t *testing.T) {
 func TestInMemory_KeyringBackend(t *testing.T) {
 	ctx := context.Background()
 	c := newInMemoryClient()
-	c.mem = &keyringStore{storage: newFakeStorage()}
+	storage := newFakeStorage()
+	c.mem = newKeyringStore(storage)
 
 	if err := c.Store(ctx, "k", "v", options.WithTTL(3600)); err != nil {
 		t.Fatalf("Store: %v", err)
@@ -132,10 +133,71 @@ func TestInMemory_KeyringBackend(t *testing.T) {
 	if err != nil || got != "v" {
 		t.Fatalf("Get = (%q, %v), want (v, nil)", got, err)
 	}
+	// The description of a kernel key can be read by others: not the name.
+	for id := range storage.m {
+		if id == "k" || id != c.mem.(*keyringStore).id("k") { //nolint:errcheck,forcetypeassert // set above
+			t.Errorf("filed under %q", id)
+		}
+	}
+
+	// Another client of the process shares the keyring, and neither sees nor
+	// replaces this one's secrets.
+	other := newInMemoryClient()
+	other.mem = newKeyringStore(storage)
+	if _, err := other.Get(ctx, "k"); err == nil {
+		t.Error("another client read the secret")
+	}
+	if err := other.Store(ctx, "k", "theirs", options.WithTTL(3600)); err != nil {
+		t.Fatalf("Store: %v", err)
+	}
+	if got, err := c.Get(ctx, "k"); err != nil || got != "v" {
+		t.Errorf("after another client's store, Get = (%q, %v), want (v, nil)", got, err)
+	}
+
 	if err := c.Delete(ctx, "k"); err != nil {
 		t.Fatalf("Delete: %v", err)
 	}
 	if _, err := c.Get(ctx, "k"); err == nil {
 		t.Fatalf("expected miss after delete")
+	}
+}
+
+// An entry opens only with its client's key, under its own name and with the
+// expiry it was stored with.
+func TestInMemory_SecretIsBoundToItsEntry(t *testing.T) {
+	ctx := context.Background()
+	c, other := newInMemoryClient(), newInMemoryClient()
+	store := newHeapStore()
+	c.mem, other.mem = store, store
+	if err := c.Store(ctx, "k", "v", options.WithTTL(3600)); err != nil {
+		t.Fatalf("Store: %v", err)
+	}
+	if _, err := other.Get(ctx, "k"); err == nil {
+		t.Error("a client with another key read the secret")
+	}
+
+	store.m["renamed"] = store.m["k"]
+	if _, err := c.Get(ctx, "renamed"); err == nil {
+		t.Error("the secret opened under another name")
+	}
+
+	extended := store.m["k"]
+	extended.expiry += 3600
+	store.m["k"] = extended
+	if _, err := c.Get(ctx, "k"); err == nil {
+		t.Error("the secret opened with its expiry pushed back")
+	}
+}
+
+func BenchmarkInMemory_Get(b *testing.B) {
+	ctx := context.Background()
+	c := newInMemoryClient()
+	if err := c.Store(ctx, "k", "v", options.WithTTL(3600)); err != nil {
+		b.Fatal(err)
+	}
+	for b.Loop() {
+		if _, err := c.Get(ctx, "k"); err != nil {
+			b.Fatal(err)
+		}
 	}
 }

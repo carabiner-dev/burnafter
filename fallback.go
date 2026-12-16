@@ -93,7 +93,7 @@ func newGCM(key []byte) (cipher.AEAD, error) {
 }
 
 // seal encrypts secret for secretName, returning a fresh GCM nonce and the
-// ciphertext (with authentication tag). Shared by the file and in-memory stores.
+// ciphertext (with authentication tag).
 func (c *Client) seal(secretName string, secret []byte) (nonce, ciphertext []byte, err error) {
 	key, err := c.deriveKey(secretName)
 	if err != nil {
@@ -110,8 +110,7 @@ func (c *Client) seal(secretName string, secret []byte) (nonce, ciphertext []byt
 	return nonce, gcm.Seal(nil, nonce, secret, nil), nil
 }
 
-// open decrypts ciphertext for secretName using nonce. Shared by the file and
-// in-memory stores.
+// open decrypts ciphertext for secretName using nonce.
 func (c *Client) open(secretName string, nonce, ciphertext []byte) ([]byte, error) {
 	key, err := c.deriveKey(secretName)
 	if err != nil {
